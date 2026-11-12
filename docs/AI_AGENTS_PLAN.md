@@ -1,0 +1,415 @@
+# anuri — AI Agents Implementation Plan
+
+**Goal:** Use LangGraph (built on LangChain) and the OpenAI SDK to run agents that (1) write wellness quotes and (2) find wellness resources near a given location that are real and can be checked.
+
+**Status:** Plan, revised 2026-11-12 for Netlify hosting (see §11). Nothing has been built yet. Work happens on the `develop-JS` branch of `anuri-app`.
+**Hosting principle:** Everything runs on **Netlify's free plan**: the React site, the agent functions, scheduled jobs and the cache. There is no separate server.
+**Cost principle:** The only paid dependencies are the **OpenAI API** (model tokens and the built-in `web_search` tool) and the **LangChain ecosystem** (LangSmith has a free tier). Everything else is open source or on a free tier. See §2.1.
+**Related:** [DESIGN_DOCUMENT.md](../../DESIGN_DOCUMENT.md) (brand, tone, page specs) · [anuri-app/](../) (React + Vite frontend, and from now on the agent functions too)
+
+---
+
+## 1. What exists today
+
+| Area | Current state | What changes |
+|---|---|---|
+| `/resources` page | 3 hard-coded resources, location fixed to "Atlanta, GA" | Resources come from the **Resource Agent**, based on the user's location |
+| `/daily` page | 1 hard-coded quote | Quote comes from the **Quote Agent**, tied to the day's theme |
+| Homepage `QuoteBlock` | Static quote | Same Quote Agent output |
+| `src/lib/api.ts` | Stub backend (`subscribeToWaitlist`) | Add `getDailyQuote()` and the resource job calls |
+| Hosting | Static SPA on Netlify (`public/_redirects`) | Add **Netlify Functions** (TypeScript) in the same repo and deploy |
+| `config.waitlistMode` | Hides app sections in v1 | Agents ship behind `config.agentsEnabled` and go live with v2 |
+
+**Product rule the agents must follow** (from the design doc): *"Evidence-based… No miracle cures, no trends."* Tone is *"empowering, research-backed, direct, never preachy or toxic-positivity."* Every agent output is checked against this rule before it is shown.
+
+---
+
+## 2. Architecture
+
+```
+┌────────────────────────────── Netlify (free plan) ──────────────────────────────┐
+│                                                                                 │
+│  anuri-app (React SPA)                Netlify Functions (TypeScript)            │
+│  - Geolocation API      ── /api/* ──▶  quote            GET  → cached quote     │
+│  - lib/api.ts           ◀──────────    resources-start  POST → cached | job_id  │
+│  - drives resource                     resources-step   POST → runs ONE step    │
+│    jobs step by step                                                            │
+│                                        Scheduled functions (≤ 30 s each)        │
+│                                        daily-quote      generate today's quote  │
+│                                        prewarm          advance launch-city jobs│
+│                                                                                 │
+│  Netlify Blobs: cache · job state (LangGraph checkpoints) · rate-limit counters │
+└─────────────────────────────────────────┬───────────────────────────────────────┘
+                                          │ outgoing HTTPS
+          ┌───────────────────────────────┼─────────────────────────────────┐
+          ▼                               ▼                                 ▼
+  OpenAI API                      OpenStreetMap                      Source websites
+  - chat models (LangChain)       - Nominatim (geocoding)            (fetched + read with
+  - Responses API `web_search`    - Overpass (place lookup)           Readability for checks)
+```
+
+### Why resource searches run in steps
+
+Free-plan Netlify functions are cut off after about 10–30 s (sources disagree; Phase 0 confirms the real number). Background functions, which can run for 15 min, appear to need a paid plan. An uncached resource search takes 10–40 s, so it can't run in one request. Instead:
+
+1. `resources-start` checks the cache. On a hit it returns the results straight away. On a miss it creates a **job**, saves the initial LangGraph state to Blobs and returns `{ job_id }`.
+2. The browser calls `resources-step` in a loop. Each call loads the job's checkpoint, runs **one graph node** (the graph is compiled with `interruptAfter` on every node), saves the checkpoint and returns `{ status, progress }`. Each node is designed to finish within **~8 s**.
+3. When the graph reaches END, the results go into the cache and the last step returns them.
+
+The progress status from each step drives the monospace status line in the UI ("searching movement…", "verifying 7 places…").
+
+The **launch cities** (§3.6) are generated ahead of time by the `prewarm` scheduled function, using the same step runner. Most users therefore get cached results and never wait.
+
+### Stack choices
+
+| Concern | Choice | Cost | Why |
+|---|---|---|---|
+| Language | **TypeScript** | Free | Netlify Functions support JS/TS and Go, not Python. TypeScript also matches the frontend. |
+| Orchestration | **LangGraph.js (`@langchain/langgraph`)** | Free (MIT) | Loops (refine searches), parallel branches (`Send` per category), typed state, and **checkpointers + `interruptAfter`**, which make the step-by-step runner possible. |
+| Checkpoint store | Small custom `BlobsCheckpointSaver` (extends `BaseCheckpointSaver`) on **Netlify Blobs** | Free | Saves graph state between step calls, keyed by `job_id`. |
+| LLM | **OpenAI via `@langchain/openai` (`ChatOpenAI`)**, which wraps the official `openai` SDK | Paid (allowed) | Tool calling and `withStructuredOutput` (zod schemas). Small model for extraction and notes, stronger model only for quote drafts. |
+| Web search | **OpenAI `web_search` tool** (Responses API, via the `openai` SDK) | Paid per search call + tokens | Runs entirely through the OpenAI API, so nothing extra to host. Returns text plus `url_citation` annotations, which become `SearchHit`s with source URLs. |
+| Page content | **`fetch` + `@mozilla/readability` + `linkedom`** | Free (Apache-2.0 / ISC) | The V4 claim check needs the source page's own text, not the search tool's summary. |
+| Geocoding | **OSM Nominatim** (`/search`, `/reverse`) | Free | Text or lat/lng → city, state, coordinates. Max 1 request/s, a real `User-Agent` with contact email, cache results. Launch cities are pre-geocoded in a data file. |
+| Place check | **OSM Overpass API** | Free | Finds real places near a point by OSM tag and returns name, `addr:*`, phone, website, opening hours, coordinates. Public `overpass-api.de` with `overpass.kumi.systems` as fallback. |
+| Fuzzy matching | **`fastest-levenshtein`** | Free (MIT) | Name similarity for V1a. |
+| Distance / geohash | Haversine in plain TS · **`ngeohash`** | Free (MIT) | No API needed. |
+| Validation | **zod** | Free (MIT) | Request validation and LLM structured-output schemas in one place. |
+| Scheduled jobs | **Netlify scheduled functions** | Free | Daily quote and launch-city prewarm. 30 s limit per run. |
+| Cache | **Netlify Blobs** | Free | Results only need refreshing about once a day. Replaces Supabase. |
+| Rate limiting | Netlify's built-in function rate limiting if the free plan includes it; otherwise a per-IP counter in Blobs | Free | Caps OpenAI spend from abuse. |
+| Observability | **LangSmith** (free Developer plan) via `LANGSMITH_TRACING=true` | Free tier | Traces every node, tool call and token count; runs eval datasets (§7). Langfuse is the free fallback. |
+| Tests / evals in CI | **Vitest** + **GitHub Actions** | Free | CI only, not hosting. |
+
+### 2.1 Cost summary
+
+| Item | Monthly cost |
+|---|---|
+| OpenAI API: tokens **and per-call `web_search` fees** | Pay per use. The only real running cost (see §8) |
+| LangChain / LangGraph / LangSmith Developer | $0 |
+| Readability, linkedom, zod, ngeohash, fastest-levenshtein, Vitest | $0 (open source) |
+| Nominatim, Overpass | $0 (public services; follow their usage policies) |
+| Netlify free plan (site, functions, scheduled functions, Blobs), GitHub Actions | $0 within free limits |
+
+Check Netlify's free-plan limits (function invocations, run time, Blobs storage) and OpenAI's current `web_search` pricing before launch; both change.
+
+---
+
+## 3. Agent 1 — Resource Agent (location → verified resources)
+
+### 3.1 Input / output
+
+```ts
+const ResourceRequest = z.object({
+  location: z.string().optional(),          // "Atlanta, GA" (manual entry)
+  lat: z.number().optional(),               // from browser Geolocation (rounded server-side)
+  lng: z.number().optional(),
+  categories: z.array(z.enum(["Movement", "Mind", "Nutrition"])).default(["Movement", "Mind", "Nutrition"]),
+  radiusMiles: z.number().default(10),
+  limitPerCategory: z.number().default(5),
+});
+
+const Resource = z.object({
+  name: z.string(),
+  kind: z.enum(["Movement", "Mind", "Nutrition"]),
+  address: z.string(),
+  lat: z.number(),
+  lng: z.number(),
+  distanceMiles: z.number(),                // calculated, never written by the LLM
+  website: z.string().url().nullable(),
+  phone: z.string().nullable(),
+  note: z.string().max(60),                 // brand voice, e.g. "Free Sunday sits"
+  tags: z.array(z.string()),                // e.g. ["women-owned", "beginner-friendly", "sliding-scale"]
+  sources: z.array(z.string().url()),       // pages that support the note/tags
+  osmRef: z.string().nullable(),            // e.g. "node/123456789"
+  verifiedVia: z.enum(["osm", "website"]),  // which V1 path passed (see 3.4)
+  verification: Verification,               // see 3.4
+  verifiedAt: z.string().datetime(),
+});
+```
+
+### 3.2 Graph
+
+Every node runs as **one step call** (§2) and must finish within ~8 s.
+
+```
+          ┌──────────────────┐
+ START ──▶│ resolve_location │  Nominatim (or launch-city table) → {city, state, lat, lng}; non-US → stop with a friendly message
+          └────────┬─────────┘
+                   ▼
+          ┌──────────────────┐
+          │  plan_queries    │  LLM: 2–3 search queries per category
+          └────────┬─────────┘
+                   ▼   fan-out with Send() — one branch per category
+     ┌─────────────┼─────────────┐
+     ▼             ▼             ▼
+ ┌────────┐   ┌────────┐   ┌────────┐
+ │ search │   │ search │   │ search │   OpenAI web_search + Overpass query near (lat,lng)
+ └───┬────┘   └───┬────┘   └───┬────┘   using the category → OSM tag map
+     ▼            ▼            ▼
+ ┌────────────────────────────────────┐
+ │ fetch_sources                      │  fetch + Readability on cited pages (capped, parallel, 5 s each)
+ └────────────────┬───────────────────┘
+                  ▼
+ ┌────────────────────────────────────┐
+ │ extract_candidates                 │  LLM withStructuredOutput → Candidate[]
+ │                                    │  Rule: only use facts found in retrieved text
+ └────────────────┬───────────────────┘
+                  ▼
+ ┌────────────────────────────────────┐
+ │ verify  (deterministic, no LLM)    │  see 3.4 — drops anything that fails
+ └────────────────┬───────────────────┘
+                  ▼
+        ┌──────────────────┐   not enough verified AND attempts < 2
+        │ enough_results?  │ ─────────────────────────────▶ refine_queries ──▶ (back to search)
+        └────────┬─────────┘
+                 ▼ yes / attempts exhausted
+ ┌────────────────────────────────────┐
+ │ rank_and_write                     │  dedupe by osmRef / website domain, sort by distance
+ │                                    │  + relevance, LLM writes `note` in brand voice (sources only)
+ └────────────────┬───────────────────┘
+                  ▼
+ ┌────────────────────────────────────┐
+ │ safety_review                      │  rejects miracle-cure / unlicensed medical claims
+ └────────────────┬───────────────────┘
+                  ▼
+                 END
+```
+
+The `Send()` branches run in the same superstep, so the three category searches share one step call. If Phase 0 shows that a `web_search` call alone can approach the time limit, the branches run as separate steps instead (one category per call).
+
+The category → OSM tag map lives in `agents/data/osm-tags.ts`:
+
+| Category | OSM tags |
+|---|---|
+| Movement | `leisure=fitness_centre`, `leisure=sports_centre`, `sport=yoga`, `sport=pilates`, `leisure=park` (walking groups) |
+| Mind | `healthcare=psychotherapist`, `healthcare=counselling`, `amenity=social_facility`, `amenity=community_centre` |
+| Nutrition | `shop=health_food`, `amenity=marketplace` (farmers markets), `healthcare=dietitian`, `shop=greengrocer` |
+
+### 3.3 State
+
+```ts
+const ResourceState = Annotation.Root({
+  request: Annotation<ResourceRequest>(),
+  place: Annotation<ResolvedPlace>(),                         // city, state, lat, lng
+  queries: Annotation<Record<string, string[]>>(),            // category -> queries
+  rawResults: Annotation<SearchHit[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  osmPlaces: Annotation<OsmPlace[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  pages: Annotation<Record<string, string>>(),                // url -> extracted text
+  candidates: Annotation<Candidate[]>(),
+  verified: Annotation<Resource[]>(),
+  rejected: Annotation<Rejection[]>(),                        // kept for evaluation/debugging
+  attempts: Annotation<number>(),
+  progress: Annotation<string>(),                             // status line shown in the UI
+});
+```
+
+State is checkpointed to Blobs after every node, so keep it small: cap `pages` to the text actually needed for V4, and truncate long pages.
+
+### 3.4 Verification rules (the "legitimate and verifiable" requirement)
+
+A candidate is shown **only if every hard check passes**. These checks are plain code, not LLM judgments.
+
+OSM is free but has gaps, so V1 has two paths. A place passes V1 through **path A (OSM)** when possible, otherwise through **path B (website)**. The UI labels path B results slightly differently ("Verified via website").
+
+| # | Check | How | Hard / soft |
+|---|---|---|---|
+| V1a | **The place exists (OSM)** | Overpass search near the resolved point returns an element whose `name` matches the candidate with similarity ≥ 0.85 and distance ≤ `radiusMiles` | Hard (one of V1a / V1b) |
+| V1b | **The place exists (website)** | No OSM match, but: the official website is reachable (V3), the fetched page contains the place name and a street address **verbatim**, and Nominatim geocodes that address to a point ≤ `radiusMiles` away | Hard (one of V1a / V1b) |
+| V2 | **Not marked closed** | No OSM lifecycle prefix (`disused:*`, `abandoned:*`, `was:*`), `opening_hours` not `closed`; **and** either the website works (V3) or a source page dated in the last 12 months mentions the place | Hard |
+| V3 | **Website works** | `fetch` HEAD/GET, following redirects, returns 2xx/3xx within 5 s. Domain matches the OSM `website` / `contact:website` tag, if OSM has one | Hard if a website is listed |
+| V4 | **Claims are backed by sources** | Every tag/claim must appear in page text fetched by us (not the search tool's summary). Substring/fuzzy match first, then an LLM entailment check as a fallback | Hard: an unsupported tag is **removed**; the resource is kept |
+| V5 | **No hallucinated contact details** | Address and phone come from OSM tags, from Nominatim, or from text found verbatim on the official website. Never from LLM output | Hard (enforced by the schema) |
+| V6 | **Credential check for Mind/clinical resources** | Sources show a **US** license type (LCSW, LPC, LMFT, PsyD, PhD, etc.) or a directory listing (Psychology Today, state licensing board). Without it, label it "community", not "clinical" | Soft: decides the label |
+| V7 | **Recently confirmed** | OSM `check_date` / `survey:date` within 2 years, or a source page dated in the last 12 months | Soft: affects ranking |
+
+The full `verification` record is returned to the client so the UI can show a "Verified · Oct 1" label and source links.
+
+### 3.5 Always-present safety resources
+
+The **Mind** category always shows a fixed, hand-checked crisis entry: **988 Suicide & Crisis Lifeline** (US only at launch). It comes from `agents/data/crisis-resources.json`, **not from the agent**, so it can never be hallucinated or dropped.
+
+### 3.6 Launch cities
+
+A list in `agents/data/launch-cities.json` (with pre-geocoded coordinates) defines the cities that are generated ahead of time. The `prewarm` scheduled function walks through them, advancing one job per run within its 30 s limit, and refreshes each city's cache about once a week. The list is still to be decided (see §11); Atlanta, GA is the obvious first entry.
+
+---
+
+## 4. Agent 2 — Quote Agent (original quotes only at launch)
+
+### 4.1 The attribution problem
+
+Famous quotes are often attributed to the wrong person, and an LLM will confidently assign quotes to people who never said them. At launch anuri therefore shows **only original quotes**, attributed `— anuri`. Verified real quotes (`attributed`) move to *Later* (§10), once a precision eval proves the checking works.
+
+### 4.2 Graph
+
+```
+START ─▶ pick_theme ─▶ draft_original ─▶ tone_review ─▶ END
+            │                               │
+            ▼                               └─ fail → one rewrite, then fallback quote from a hand-written list
+   today's theme from DailyPage activities
+   (e.g. "rest", "morning light", "consistency")
+```
+
+- **`pick_theme`**: fixed rotation by date over the day's activities. All users see the same daily quote, so it is generated once per day by the `daily-quote` scheduled function and cached. No web search is needed, so this fits easily in 30 s.
+- **`draft_original`**: stronger model, anuri's voice, few-shot examples from the design doc.
+- **`tone_review`**: rubric based on the design doc. Rejects:
+  - toxic positivity ("just think positive", "good vibes only")
+  - medical or diet claims ("detox", "burn fat", "cure")
+  - shame or hustle framing
+  - more than 25 words
+  - clichés found in `agents/data/quote-blocklist.txt`
+
+### 4.3 Output
+
+```ts
+const Quote = z.object({
+  text: z.string(),
+  kind: z.literal("original"),   // "attributed" added later
+  author: z.literal("anuri"),
+  theme: z.string(),
+  date: z.string(),              // yyyy-mm-dd
+});
+```
+
+---
+
+## 5. API contract
+
+All functions live in the same Netlify site, under `/api/*` (set with each function's `config.path`).
+
+```
+GET  /api/quote?date=2026-11-12
+     → 200 Quote                       (read from Blobs; if missing, generate once and cache)
+
+POST /api/resources
+     body: ResourceRequest
+     → 200 { location, resources: Resource[], generatedAt, cached: true }
+     → 202 { jobId, progress }         (cache miss: the client starts stepping)
+
+POST /api/resources/jobs/{jobId}/step
+     → 200 { status: "running", progress }
+     → 200 { status: "done", location, resources, generatedAt }
+     → 200 { status: "failed", error }
+
+GET  /api/healthz
+```
+
+- **Cache key:** `resources:{geohash5}:{sorted categories}:{yyyy-mm-dd}`. Geohash precision 5 ≈ 5 km cells. Everyone in the same area shares results, which improves privacy and keeps traffic to Nominatim/Overpass low.
+- **Job safety:** a job only advances when stepped; abandoned jobs expire after 1 hour. Only one step per job runs at a time (lock key in Blobs). If another user starts a job for the same cache key, they join the existing job.
+- **Rate limits:** per IP (e.g. 10 new jobs/hour, generous on steps). LangGraph `recursionLimit` and a maximum of 2 refine loops cap cost per job.
+- **CORS:** not needed; the site and functions share one origin.
+
+---
+
+## 6. Frontend integration (`anuri-app`)
+
+1. **`src/lib/api.ts`**: add typed `getDailyQuote()` and `findResources()`. `findResources()` calls `/api/resources` and, on a 202, loops on the step endpoint, reporting progress through a callback. The UI depends only on these signatures.
+2. **`ResourcesPage.tsx`**
+   - Ask for `navigator.geolocation` only after the user clicks "Use my location". Also add a manual city/ZIP input. Replace the hard-coded "Atlanta, GA" with the resolved location.
+   - Loading state: skeleton cards plus the monospace status line from each step's `progress`.
+   - Empty, error and "US only for now" states in brand voice.
+   - Footer credit: "Map data © OpenStreetMap contributors" (required by the ODbL).
+3. **`ResourceCard.tsx`**: add `website`, `address`, `tags`, `sources`, `verifiedAt`, `verifiedVia`. Remove the per-place `image` (OSM has no photos; scraping raises licensing issues) and use a category image from `/assets`. Add a "Verified · date" label that opens the source list.
+4. **`DailyPage.tsx` / `HomePage` `QuoteBlock`**: fetch the daily quote; show the hard-coded quote if the request fails.
+5. **Feature flag:** `config.agentsEnabled` (`VITE_AGENTS_ENABLED`). If off, or the API fails, the current static data still renders.
+
+---
+
+## 7. Evaluation & quality gates
+
+Set up evaluation **before** tuning prompts.
+
+| Dataset | Contents | Metrics | Target |
+|---|---|---|---|
+| `resources-golden` | 12 **US** locations: large city, mid-size, rural, ambiguous ("Portland"), plus one non-US input to check the rejection message | % passing V1–V3 · V1a vs V1b share · % working URLs · hallucination rate · avg distance · **steps per job and slowest step** · web_search calls and cost per job | ≥ 95% pass V1–V3, **0** contact details not from OSM / Nominatim / verbatim site text, no step over 8 s |
+| `quotes-tone` | 50 generated quotes | Pass rate on the tone rubric, judged by an LLM and spot-checked by a person | ≥ 90% |
+
+Run these as LangSmith experiments from GitHub Actions on every PR that changes prompts or graph code. Unit tests (Vitest) mock OpenAI, Nominatim, Overpass and page fetches, so they don't depend on the network or spend money.
+
+---
+
+## 8. Security, privacy & cost
+
+- **Secrets** (`OPENAI_API_KEY`, `LANGSMITH_API_KEY`) are Netlify environment variables scoped to functions, never `VITE_*` vars. Non-secret settings: `OPENAI_MODEL_SMALL`, `OPENAI_MODEL_QUOTE`, `NOMINATIM_URL`, `OVERPASS_URL`, `OSM_CONTACT_EMAIL` (used in the `User-Agent`, as Nominatim requires).
+- **Location privacy:** round lat/lng to 2 decimals (≈ 1 km) on arrival. Never log raw coordinates. Cache by geohash, not by user. State this in the privacy policy.
+- **Prompt injection from web pages:** wrap search results and page text as quoted, untrusted data in prompts. Tools are read-only; the LLM never decides which URLs get fetched beyond the cited sources. Final contact data comes only from OSM, Nominatim or verbatim site text (V5).
+- **Cost control:** OpenAI is now billed for **both tokens and each `web_search` call**. Limits: 2–3 queries per category, at most 2 refine loops, aggressive caching, launch-city prewarming, per-IP job limits, and a monthly spending limit in the OpenAI dashboard. Measure real cost per uncached job in Phase 0 and in `resources-golden` before setting the limits.
+- **Free-service etiquette:** follow the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) (≤ 1 req/s, valid `User-Agent`, cache results) and Overpass fair use (small, radius-bounded queries). Serverless instances can't share an in-memory throttle, so keep a "last request" timestamp in Blobs and lean on the cache and the pre-geocoded launch cities.
+- **Legal:** OSM data is under the ODbL. Show "© OpenStreetMap contributors" wherever OSM data appears. Disclaimer on the Resources page: "anuri doesn't endorse providers; always confirm details directly."
+
+---
+
+## 9. Repository layout
+
+Netlify deploys functions from the same repo as the site, so the agents live inside `anuri-app`.
+
+```
+anuri-app/
+├── netlify.toml                  build settings, functions dir, scheduled function crons
+├── .env.example                  adds VITE_AGENTS_ENABLED; server vars documented, not set
+├── src/                          (existing React frontend)
+├── netlify/functions/            thin HTTP / schedule wrappers only
+│   ├── quote.mts                 GET  /api/quote
+│   ├── resources.mts             POST /api/resources
+│   ├── resources-step.mts        POST /api/resources/jobs/:jobId/step
+│   ├── healthz.mts               GET  /api/healthz
+│   ├── daily-quote.mts           scheduled: @daily
+│   └── prewarm.mts               scheduled: e.g. every 15 min
+├── agents/                       server-only code (own tsconfig, never imported by src/)
+│   ├── config.ts                 env vars, model names
+│   ├── schemas.ts                zod Request/Resource/Quote models
+│   ├── cache.ts                  Netlify Blobs helpers
+│   ├── jobs.ts                   step runner, locks, expiry
+│   ├── checkpoint.ts             BlobsCheckpointSaver
+│   ├── tools/
+│   │   ├── search.ts             OpenAI web_search → SearchHit[]
+│   │   ├── fetch-page.ts         fetch + Readability
+│   │   ├── osm.ts                Nominatim + Overpass, throttled
+│   │   └── url-check.ts
+│   ├── graphs/
+│   │   ├── resources/            state.ts · nodes.ts · verify.ts · graph.ts · prompts.ts
+│   │   └── quotes/               state.ts · nodes.ts · graph.ts · prompts.ts
+│   ├── data/
+│   │   ├── crisis-resources.json
+│   │   ├── launch-cities.json
+│   │   ├── osm-tags.ts
+│   │   ├── fallback-quotes.json
+│   │   └── quote-blocklist.txt
+│   ├── evals/                    datasets + LangSmith eval runners
+│   └── tests/                    Vitest unit tests with mocked tools
+└── .github/workflows/evals.yml   LangSmith evals on prompt/graph changes
+```
+
+---
+
+## 10. Phased roadmap
+
+| Phase | Deliverable | Done when |
+|---|---|---|
+| **0 — Setup & spike** (1 day) | `develop-JS` branch ✅. `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, Netlify env vars, LangSmith project. **Spike:** confirm the free-plan function time limit, and time a real OpenAI `web_search` call and an Overpass query from a deployed function. | `netlify dev` serves the site and `/api/healthz`; LangSmith receives a trace; measured latencies confirm (or adjust) the ~8 s step budget |
+| **1 — Tools** (1–2 days) | `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-cities.json` | Each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
+| **2 — Quote Agent** (1 day) | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
+| **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for 6 US cities |
+| **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
+| **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for launch cities, rate limits, job locks/expiry, error format | Launch cities served from cache; cached p95 < 300 ms on a deploy preview |
+| **6 — Frontend** (2–3 days) | `api.ts`, geolocation + manual input, step loop with status line, new `ResourceCard` fields, loading/empty/error/US-only states, OSM credit, quote wiring, `agentsEnabled` flag | Resources and Daily pages run on live data in a deploy preview; static fallback when the flag is off |
+| **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, OpenAI spending limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
+| *Later* | **Attributed quotes** (Wikiquote + `verify_attr` + `quotes-attributed` precision eval ≥ 95%); international locations; streamed progress; user-saved resources; "report a closed place" link; personalized quote themes; more categories (e.g. "Care": OB-GYN, pelvic-floor PT) | — |
+
+---
+
+## 11. Decisions
+
+Decided 2026-11-12:
+
+1. **OSM coverage:** ✅ OSM + the website-based V1b path is good enough for launch. Measure the V1a/V1b split in `resources-golden`; keep `osm.ts` provider-independent.
+2. **Search provider:** ✅ **OpenAI's built-in `web_search` tool.** Nothing to host; paid per search. SearXNG and DuckDuckGo are dropped.
+3. **Geography at launch:** ✅ **US only.** 988 is the only crisis line; V6 uses US license types; non-US locations get a friendly "US only for now" message.
+4. **Quote mix:** ✅ **Original quotes only** at launch; attributed quotes move to *Later*.
+5. **Hosting:** ✅ **Netlify free plan, everything on Netlify.** The backend is TypeScript (LangGraph.js) in Netlify Functions; uncached resource searches run as a sequence of short steps; launch cities are generated ahead of time by a scheduled function. Work happens on the `develop-JS` branch.
+
+Still open:
+
+6. **Launch cities:** which cities to prewarm (Atlanta, GA plus …?).
+7. **Step budget:** Phase 0 confirms the real free-plan time limit and `web_search` latency. If a single search call is too slow for a step, fall back to one category per step, or serve uncached locations from prewarmed nearby cities only.
