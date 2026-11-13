@@ -1,0 +1,14 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[functions]
+  # Thin HTTP/schedule wrappers. Shared server code lives in agents/.
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[dev]
+  # `netlify dev` proxies the Vite dev server and serves functions alongside it.
+  command = "npm run dev"
+  targetPort = 5173
+  framework = "#custom"
