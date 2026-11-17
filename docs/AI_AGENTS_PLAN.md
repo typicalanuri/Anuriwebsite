@@ -1,10 +1,10 @@
 # anuri — AI Agents Implementation Plan
 
-**Goal:** Use LangGraph (built on LangChain) and the OpenAI SDK to run agents that (1) write wellness quotes and (2) find wellness resources near a given location that are real and can be checked.
+**Goal:** Use LangGraph (built on LangChain) and Claude (Anthropic API) to run agents that (1) write wellness quotes and (2) find wellness resources near a given location that are real and can be checked.
 
 **Status:** Plan, revised 2026-11-12 for Netlify hosting (see §11). Nothing has been built yet. Work happens on the `develop-JS` branch of `anuri-app`.
 **Hosting principle:** Everything runs on **Netlify's free plan**: the React site, the agent functions, scheduled jobs and the cache. There is no separate server.
-**Cost principle:** The only paid dependencies are the **OpenAI API** (model tokens and the built-in `web_search` tool) and the **LangChain ecosystem** (LangSmith has a free tier). Everything else is open source or on a free tier. See §2.1.
+**Cost principle:** The only paid dependencies are the **Claude API** (model tokens and the server-side `web_search` tool) and the **LangChain ecosystem** (LangSmith has a free tier). Everything else is open source or on a free tier. See §2.1.
 **Related:** [DESIGN_DOCUMENT.md](../../DESIGN_DOCUMENT.md) (brand, tone, page specs) · [anuri-app/](../) (React + Vite frontend, and from now on the agent functions too)
 
 ---
@@ -43,9 +43,9 @@
                                           │ outgoing HTTPS
           ┌───────────────────────────────┼─────────────────────────────────┐
           ▼                               ▼                                 ▼
-  OpenAI API                      OpenStreetMap                      Source websites
-  - chat models (LangChain)       - Nominatim (geocoding)            (fetched + read with
-  - Responses API `web_search`    - Overpass (place lookup)           Readability for checks)
+  Claude API (Anthropic)          OpenStreetMap                      Source websites
+  - models via LangChain          - Nominatim (geocoding)            (fetched + read with
+  - server-side `web_search`      - Overpass (place lookup)           Readability for checks)
 ```
 
 ### Why resource searches run in steps
@@ -67,8 +67,8 @@ The **launch cities** (§3.6) are generated ahead of time by the `prewarm` sched
 | Language | **TypeScript** | Free | Netlify Functions support JS/TS and Go, not Python. TypeScript also matches the frontend. |
 | Orchestration | **LangGraph.js (`@langchain/langgraph`)** | Free (MIT) | Loops (refine searches), parallel branches (`Send` per category), typed state, and **checkpointers + `interruptAfter`**, which make the step-by-step runner possible. |
 | Checkpoint store | Small custom `BlobsCheckpointSaver` (extends `BaseCheckpointSaver`) on **Netlify Blobs** | Free | Saves graph state between step calls, keyed by `job_id`. |
-| LLM | **OpenAI via `@langchain/openai` (`ChatOpenAI`)**, which wraps the official `openai` SDK | Paid (allowed) | Tool calling and `withStructuredOutput` (zod schemas). Small model for extraction and notes, stronger model only for quote drafts. |
-| Web search | **OpenAI `web_search` tool** (Responses API, via the `openai` SDK) | Paid per search call + tokens | Runs entirely through the OpenAI API, so nothing extra to host. Returns text plus `url_citation` annotations, which become `SearchHit`s with source URLs. |
+| LLM | **Claude via `@langchain/anthropic` (`ChatAnthropic`)**, which wraps the official `@anthropic-ai/sdk` | Paid (allowed) | Tool calling and `withStructuredOutput` (zod schemas). Claude Sonnet 5.5 (`claude-sonnet-5-5`) for search, extraction and notes; Claude Opus 5.5 (`claude-opus-5-5`) for quote drafts. Both set via env vars. Thinking is adaptive and controlled with `effort` (`low` for steps that must be fast). Requests opt into server-side refusal fallbacks. |
+| Web search | **Claude's server-side web search tool** (`web_search_20260209`, via `@anthropic-ai/sdk`) | Paid per search + tokens | Runs on Anthropic's servers inside one Messages request, so nothing extra to host. Returns `web_search_tool_result` blocks plus text with `web_search_result_location` citations (URL, title, cited text), which become `SearchHit`s. `max_uses` caps searches per request. Phase 0 also times the basic `web_search_20250305` variant in case it fits the step budget better. |
 | Page content | **`fetch` + `@mozilla/readability` + `linkedom`** | Free (Apache-2.0 / ISC) | The V4 claim check needs the source page's own text, not the search tool's summary. |
 | Geocoding | **OSM Nominatim** (`/search`, `/reverse`) | Free | Text or lat/lng → city, state, coordinates. Max 1 request/s, a real `User-Agent` with contact email, cache results. Launch cities are pre-geocoded in a data file. |
 | Place check | **OSM Overpass API** | Free | Finds real places near a point by OSM tag and returns name, `addr:*`, phone, website, opening hours, coordinates. Public `overpass-api.de` with `overpass.kumi.systems` as fallback. |
@@ -77,7 +77,7 @@ The **launch cities** (§3.6) are generated ahead of time by the `prewarm` sched
 | Validation | **zod** | Free (MIT) | Request validation and LLM structured-output schemas in one place. |
 | Scheduled jobs | **Netlify scheduled functions** | Free | Daily quote and launch-city prewarm. 30 s limit per run. |
 | Cache | **Netlify Blobs** | Free | Results only need refreshing about once a day. Replaces Supabase. |
-| Rate limiting | Netlify's built-in function rate limiting if the free plan includes it; otherwise a per-IP counter in Blobs | Free | Caps OpenAI spend from abuse. |
+| Rate limiting | Netlify's built-in function rate limiting if the free plan includes it; otherwise a per-IP counter in Blobs | Free | Caps Claude API spend from abuse. |
 | Observability | **LangSmith** (free Developer plan) via `LANGSMITH_TRACING=true` | Free tier | Traces every node, tool call and token count; runs eval datasets (§7). Langfuse is the free fallback. |
 | Tests / evals in CI | **Vitest** + **GitHub Actions** | Free | CI only, not hosting. |
 
@@ -85,13 +85,13 @@ The **launch cities** (§3.6) are generated ahead of time by the `prewarm` sched
 
 | Item | Monthly cost |
 |---|---|
-| OpenAI API: tokens **and per-call `web_search` fees** | Pay per use. The only real running cost (see §8) |
+| Claude API: tokens **and per-search `web_search` fees** | Pay per use. The only real running cost (see §8) |
 | LangChain / LangGraph / LangSmith Developer | $0 |
 | Readability, linkedom, zod, ngeohash, fastest-levenshtein, Vitest | $0 (open source) |
 | Nominatim, Overpass | $0 (public services; follow their usage policies) |
 | Netlify free plan (site, functions, scheduled functions, Blobs), GitHub Actions | $0 within free limits |
 
-Check Netlify's free-plan limits (function invocations, run time, Blobs storage) and OpenAI's current `web_search` pricing before launch; both change.
+Check Netlify's free-plan limits (function invocations, run time, Blobs storage) and Anthropic's current model and web search pricing before launch; both change.
 
 ---
 
@@ -144,7 +144,7 @@ Every node runs as **one step call** (§2) and must finish within ~8 s.
      ┌─────────────┼─────────────┐
      ▼             ▼             ▼
  ┌────────┐   ┌────────┐   ┌────────┐
- │ search │   │ search │   │ search │   OpenAI web_search + Overpass query near (lat,lng)
+ │ search │   │ search │   │ search │   Claude web_search + Overpass query near (lat,lng)
  └───┬────┘   └───┬────┘   └───┬────┘   using the category → OSM tag map
      ▼            ▼            ▼
  ┌────────────────────────────────────┐
@@ -325,16 +325,16 @@ Set up evaluation **before** tuning prompts.
 | `resources-golden` | 12 **US** locations: large city, mid-size, rural, ambiguous ("Portland"), plus one non-US input to check the rejection message | % passing V1–V3 · V1a vs V1b share · % working URLs · hallucination rate · avg distance · **steps per job and slowest step** · web_search calls and cost per job | ≥ 95% pass V1–V3, **0** contact details not from OSM / Nominatim / verbatim site text, no step over 8 s |
 | `quotes-tone` | 50 generated quotes | Pass rate on the tone rubric, judged by an LLM and spot-checked by a person | ≥ 90% |
 
-Run these as LangSmith experiments from GitHub Actions on every PR that changes prompts or graph code. Unit tests (Vitest) mock OpenAI, Nominatim, Overpass and page fetches, so they don't depend on the network or spend money.
+Run these as LangSmith experiments from GitHub Actions on every PR that changes prompts or graph code. Unit tests (Vitest) mock the Claude API, Nominatim, Overpass and page fetches, so they don't depend on the network or spend money.
 
 ---
 
 ## 8. Security, privacy & cost
 
-- **Secrets** (`OPENAI_API_KEY`, `LANGSMITH_API_KEY`) are Netlify environment variables scoped to functions, never `VITE_*` vars. Non-secret settings: `OPENAI_MODEL_SMALL`, `OPENAI_MODEL_QUOTE`, `NOMINATIM_URL`, `OVERPASS_URL`, `OSM_CONTACT_EMAIL` (used in the `User-Agent`, as Nominatim requires).
+- **Secrets** (`CLAUDE_API_KEY`, `LANGSMITH_API_KEY`) are Netlify environment variables scoped to functions, never `VITE_*` vars. Non-secret settings: `CLAUDE_MODEL_FAST`, `CLAUDE_MODEL_QUOTE`, `NOMINATIM_URL`, `OVERPASS_URL`, `OSM_CONTACT_EMAIL` (used in the `User-Agent`, as Nominatim requires).
 - **Location privacy:** round lat/lng to 2 decimals (≈ 1 km) on arrival. Never log raw coordinates. Cache by geohash, not by user. State this in the privacy policy.
 - **Prompt injection from web pages:** wrap search results and page text as quoted, untrusted data in prompts. Tools are read-only; the LLM never decides which URLs get fetched beyond the cited sources. Final contact data comes only from OSM, Nominatim or verbatim site text (V5).
-- **Cost control:** OpenAI is now billed for **both tokens and each `web_search` call**. Limits: 2–3 queries per category, at most 2 refine loops, aggressive caching, launch-city prewarming, per-IP job limits, and a monthly spending limit in the OpenAI dashboard. Measure real cost per uncached job in Phase 0 and in `resources-golden` before setting the limits.
+- **Cost control:** The Claude API bills **both tokens and each web search**. Limits: 2–3 queries per category, at most 2 refine loops, aggressive caching, launch-city prewarming, per-IP job limits, and a monthly spend limit in the Claude Console. Measure real cost per uncached job in Phase 0 and in `resources-golden` before setting the limits.
 - **Free-service etiquette:** follow the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) (≤ 1 req/s, valid `User-Agent`, cache results) and Overpass fair use (small, radius-bounded queries). Serverless instances can't share an in-memory throttle, so keep a "last request" timestamp in Blobs and lean on the cache and the pre-geocoded launch cities.
 - **Legal:** OSM data is under the ODbL. Show "© OpenStreetMap contributors" wherever OSM data appears. Disclaimer on the Resources page: "anuri doesn't endorse providers; always confirm details directly."
 
@@ -363,7 +363,7 @@ anuri-app/
 │   ├── jobs.ts                   step runner, locks, expiry
 │   ├── checkpoint.ts             BlobsCheckpointSaver
 │   ├── tools/
-│   │   ├── search.ts             OpenAI web_search → SearchHit[]
+│   │   ├── search.ts             Claude web_search → SearchHit[]
 │   │   ├── fetch-page.ts         fetch + Readability
 │   │   ├── osm.ts                Nominatim + Overpass, throttled
 │   │   └── url-check.ts
@@ -387,14 +387,14 @@ anuri-app/
 
 | Phase | Deliverable | Done when |
 |---|---|---|
-| **0 — Setup & spike** (1 day) | `develop-JS` branch ✅. `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, Netlify env vars, LangSmith project. **Spike:** confirm the free-plan function time limit, and time a real OpenAI `web_search` call and an Overpass query from a deployed function. | `netlify dev` serves the site and `/api/healthz`; LangSmith receives a trace; measured latencies confirm (or adjust) the ~8 s step budget |
+| **0 — Setup & spike** (1 day) | `develop-JS` branch ✅. `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, Netlify env vars, LangSmith project. **Spike:** confirm the free-plan function time limit, and time a real Claude `web_search` request and an Overpass query from a deployed function. | `netlify dev` serves the site and `/api/healthz`; LangSmith receives a trace; measured latencies confirm (or adjust) the ~8 s step budget |
 | **1 — Tools** (1–2 days) | `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-cities.json` | Each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
 | **2 — Quote Agent** (1 day) | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
 | **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for 6 US cities |
 | **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
 | **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for launch cities, rate limits, job locks/expiry, error format | Launch cities served from cache; cached p95 < 300 ms on a deploy preview |
 | **6 — Frontend** (2–3 days) | `api.ts`, geolocation + manual input, step loop with status line, new `ResourceCard` fields, loading/empty/error/US-only states, OSM credit, quote wiring, `agentsEnabled` flag | Resources and Daily pages run on live data in a deploy preview; static fallback when the flag is off |
-| **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, OpenAI spending limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
+| **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, Claude Console spend limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
 | *Later* | **Attributed quotes** (Wikiquote + `verify_attr` + `quotes-attributed` precision eval ≥ 95%); international locations; streamed progress; user-saved resources; "report a closed place" link; personalized quote themes; more categories (e.g. "Care": OB-GYN, pelvic-floor PT) | — |
 
 ---
@@ -404,12 +404,14 @@ anuri-app/
 Decided 2026-11-12:
 
 1. **OSM coverage:** ✅ OSM + the website-based V1b path is good enough for launch. Measure the V1a/V1b split in `resources-golden`; keep `osm.ts` provider-independent.
-2. **Search provider:** ✅ **OpenAI's built-in `web_search` tool.** Nothing to host; paid per search. SearXNG and DuckDuckGo are dropped.
+2. **Search provider:** ✅ **Claude's server-side `web_search` tool.** Nothing to host; paid per search. SearXNG and DuckDuckGo are dropped.
 3. **Geography at launch:** ✅ **US only.** 988 is the only crisis line; V6 uses US license types; non-US locations get a friendly "US only for now" message.
 4. **Quote mix:** ✅ **Original quotes only** at launch; attributed quotes move to *Later*.
 5. **Hosting:** ✅ **Netlify free plan, everything on Netlify.** The backend is TypeScript (LangGraph.js) in Netlify Functions; uncached resource searches run as a sequence of short steps; launch cities are generated ahead of time by a scheduled function. Work happens on the `develop-JS` branch.
 
+6. **LLM provider:** ✅ **Claude** (decided 2026-11-17), replacing OpenAI. API key in `CLAUDE_API_KEY`.
+
 Still open:
 
-6. **Launch cities:** which cities to prewarm (Atlanta, GA plus …?).
-7. **Step budget:** Phase 0 confirms the real free-plan time limit and `web_search` latency. If a single search call is too slow for a step, fall back to one category per step, or serve uncached locations from prewarmed nearby cities only.
+7. **Launch cities:** which cities to prewarm (Atlanta, GA plus …?).
+8. **Step budget:** Phase 0 confirms the real free-plan time limit and `web_search` latency. If a single search call is too slow for a step, fall back to one category per step, or serve uncached locations from prewarmed nearby cities only.

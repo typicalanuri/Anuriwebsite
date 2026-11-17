@@ -8,7 +8,7 @@ export default async () =>
     time: new Date().toISOString(),
     // Report only whether settings exist, never their values.
     configured: {
-      openai: Boolean(agentsConfig.openaiApiKey),
+      claude: Boolean(agentsConfig.claudeApiKey),
       osmContact: Boolean(agentsConfig.osmContactEmail),
       langsmith: agentsConfig.langsmithTracing,
     },
