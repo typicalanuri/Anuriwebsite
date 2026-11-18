@@ -1,0 +1,12 @@
+[
+  {
+    "id": "atlanta-ga",
+    "name": "Atlanta",
+    "state": "GA",
+    "aliases": ["atlanta", "atlanta, ga", "atlanta, georgia", "atlanta ga", "atl"],
+    "lat": 33.749,
+    "lng": -84.388,
+    "coverageMiles": 25,
+    "geofabrikRegion": "north-america/us/georgia"
+  }
+]

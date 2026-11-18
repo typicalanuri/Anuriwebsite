@@ -1,0 +1,51 @@
+# Weekly: download OpenStreetMap data for each launch city's state from Geofabrik,
+# keep only wellness places, and commit agents/data/osm-places/*.json (plan §3.6).
+# The commit triggers a normal Netlify deploy, so the functions get the new data.
+#
+# The schedule only runs on the default branch. Use "Run workflow" in the
+# GitHub Actions tab to run it on any branch (e.g. develop-JS).
+name: osm-data
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: osm-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install osmium
+        run: sudo apt-get update && sudo apt-get install -y osmium-tool
+
+      - name: Build OSM place data
+        run: bash agents/data-jobs/build-osm-data.sh
+
+      - name: Commit changes
+        run: |
+          if git diff --quiet -- agents/data/osm-places; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add agents/data/osm-places
+          git commit -m "Update OSM place data"
+          git push

@@ -25,5 +25,5 @@ export const agentsConfig = {
   spikeEnabled: env('SPIKE_ENABLED') === 'true',
 }
 
-export const userAgent = () =>
-  `anuri-agents/0.1 (${agentsConfig.osmContactEmail ?? 'contact email not configured'})`
+export const userAgent = (contactEmail = agentsConfig.osmContactEmail) =>
+  `anuri-agents/0.1 (${contactEmail ?? 'contact email not configured'})`
