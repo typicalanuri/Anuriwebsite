@@ -1,16 +1,16 @@
 /**
  * Turns `osmium export --format geojsonseq --attributes type,id` output into
- * agents/data/osm-places/{cityId}.json (plan §3.6).
+ * agents/data/osm-places/{areaId}.json (plan §3.6).
  *
- *   tsx agents/data-jobs/build-osm-places.ts <cityId> <input.geojsonseq>
+ *   tsx agents/data-jobs/build-osm-places.ts <areaId> <input.geojsonseq>
  *
  * Run by build-osm-data.sh, which the weekly osm-data workflow calls.
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { classifyTags } from '../data/osm-tags.ts'
-import { distanceMiles, LAUNCH_CITIES } from '../tools/geo.ts'
-import { OsmDataset, type LaunchCity, type OsmPlace } from '../schemas.ts'
+import { areaCovers, LAUNCH_AREAS } from '../tools/geo.ts'
+import { OsmDataset, type LaunchArea, type OsmPlace } from '../schemas.ts'
 
 export const OSM_ATTRIBUTION = '© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)'
 
@@ -47,7 +47,7 @@ function formatAddress(tags: Record<string, string>): string | null {
 }
 
 /** Converts one exported feature into an OsmPlace, or null if it isn't usable. */
-export function toOsmPlace(feature: Feature, city: LaunchCity): OsmPlace | null {
+export function toOsmPlace(feature: Feature, area: LaunchArea): OsmPlace | null {
   const { '@type': rawType, '@id': rawId, ...rest } = feature.properties
   const tags = Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, String(value)]))
   const type = OSM_TYPES[String(rawType)]
@@ -56,7 +56,7 @@ export function toOsmPlace(feature: Feature, city: LaunchCity): OsmPlace | null 
   if (!type || rawId === undefined || !name || !point) return null
 
   const [lng, lat] = point
-  if (distanceMiles({ lat, lng }, city) > city.coverageMiles) return null
+  if (!areaCovers(area, { lat, lng })) return null
 
   const { categories, matchedTags } = classifyTags(tags)
   if (!categories.length) return null
@@ -89,24 +89,27 @@ export function parseGeojsonSeq(text: string): Feature[] {
     .map((line) => JSON.parse(line) as Feature)
 }
 
-export function buildDataset(features: Feature[], city: LaunchCity, generatedAt = new Date().toISOString()): OsmDataset {
+export function buildDataset(features: Feature[], area: LaunchArea, generatedAt = new Date().toISOString()): OsmDataset {
   const places = features
-    .map((feature) => toOsmPlace(feature, city))
+    .map((feature) => toOsmPlace(feature, area))
     .filter((place): place is OsmPlace => place !== null)
     .sort((a, b) => a.ref.localeCompare(b.ref, 'en', { numeric: true })) // stable order → small weekly diffs
-  return OsmDataset.parse({ cityId: city.id, generatedAt, attribution: OSM_ATTRIBUTION, places })
+  return OsmDataset.parse({ areaId: area.id, generatedAt, attribution: OSM_ATTRIBUTION, places })
 }
 
 // CLI entry point
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [cityId, inputPath] = process.argv.slice(2)
-  const city = LAUNCH_CITIES.find((c) => c.id === cityId)
-  if (!city || !inputPath) {
-    console.error('Usage: build-osm-places.ts <cityId> <input.geojsonseq>')
+  const [areaId, inputPath] = process.argv.slice(2)
+  const area = LAUNCH_AREAS.find((a) => a.id === areaId)
+  if (!area || !inputPath) {
+    console.error('Usage: build-osm-places.ts <areaId> <input.geojsonseq>')
     process.exit(1)
   }
-  const dataset = buildDataset(parseGeojsonSeq(readFileSync(inputPath, 'utf8')), city)
-  const outPath = fileURLToPath(new URL(`../data/osm-places/${city.id}.json`, import.meta.url))
+  const dataset = buildDataset(parseGeojsonSeq(readFileSync(inputPath, 'utf8')), area)
+  const outPath = fileURLToPath(new URL(`../data/osm-places/${area.id}.json`, import.meta.url))
   writeFileSync(outPath, JSON.stringify(dataset, null, 1) + '\n')
-  console.log(`${city.id}: ${dataset.places.length} places → ${outPath}`)
+  const byCategory = Object.fromEntries(
+    (['Movement', 'Mind', 'Nutrition'] as const).map((c) => [c, dataset.places.filter((p) => p.categories.includes(c)).length]),
+  )
+  console.log(`${area.id}: ${dataset.places.length} places ${JSON.stringify(byCategory)} → ${outPath}`)
 }

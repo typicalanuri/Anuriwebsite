@@ -58,16 +58,17 @@ describe('Nominatim', () => {
     return { nominatim, fetch, sleeps }
   }
 
-  it('resolves launch cities without a network call', async () => {
+  it('resolves launch-area cities and suburbs without a network call', async () => {
     const { nominatim, fetch } = client(() => [])
-    expect(await nominatim.geocode('Atlanta, GA')).toMatchObject({ label: 'Atlanta, GA', launchCityId: 'atlanta-ga' })
+    expect(await nominatim.geocode('Atlanta, GA')).toMatchObject({ label: 'Atlanta, GA', launchAreaId: 'atlanta-ga' })
+    expect(await nominatim.geocode('Dunwoody')).toMatchObject({ label: 'Dunwoody, GA', lat: 33.9462, launchAreaId: 'atlanta-ga' })
     expect(fetch.calls).toHaveLength(0)
   })
 
   it('geocodes other US places, rounds coordinates and detects launch-city coverage', async () => {
     const { nominatim, fetch } = client(() => [decatur])
     const place = await nominatim.geocode('Decatur, GA')
-    expect(place).toEqual({ lat: 33.77, lng: -84.3, label: 'Decatur, GA', city: 'Decatur', state: 'GA', launchCityId: 'atlanta-ga' })
+    expect(place).toEqual({ lat: 33.77, lng: -84.3, label: 'Decatur, GA', city: 'Decatur', state: 'GA', launchAreaId: 'atlanta-ga' })
     const headers = fetch.calls[0].init?.headers as Record<string, string>
     expect(headers['User-Agent']).toContain('team@example.org')
   })

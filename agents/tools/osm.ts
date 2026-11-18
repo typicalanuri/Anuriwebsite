@@ -7,7 +7,7 @@ import { distance as levenshtein } from 'fastest-levenshtein'
 import { agentsConfig, userAgent } from '../config.ts'
 import { OSM_DATASETS } from '../data/osm-places/index.ts'
 import type { Category, LatLng, OsmDataset, OsmPlace, ResolvedPlace } from '../schemas.ts'
-import { distanceMiles, launchCityByName, launchCityCovering, roundForPrivacy } from './geo.ts'
+import { distanceMiles, launchAreaCovering, localityByName, roundForPrivacy } from './geo.ts'
 
 // ── Nominatim ────────────────────────────────────────────────────────────────
 
@@ -97,16 +97,17 @@ export function createNominatim(overrides: Partial<NominatimOptions> = {}) {
       label: [city, state].filter(Boolean).join(', ') || result.display_name,
       city,
       state,
-      launchCityId: launchCityCovering(point)?.id ?? null,
+      launchAreaId: launchAreaCovering(point)?.id ?? null,
     }
   }
 
   return {
     /** Text such as "Atlanta, GA" or a ZIP code → a US place, or null if nothing matched. Throws NotInUsError. */
     async geocode(text: string): Promise<ResolvedPlace | null> {
-      const launchCity = launchCityByName(text)
-      if (launchCity) {
-        return { lat: launchCity.lat, lng: launchCity.lng, label: `${launchCity.name}, ${launchCity.state}`, city: launchCity.name, state: launchCity.state, launchCityId: launchCity.id }
+      const known = localityByName(text)
+      if (known) {
+        const { area, locality } = known
+        return { lat: locality.lat, lng: locality.lng, label: `${locality.name}, ${area.state}`, city: locality.name, state: area.state, launchAreaId: area.id }
       }
       // No country filter on purpose: "Paris" should be reported as outside the US, not resolved to Paris, TX.
       const result = await request('/search', { q: text, limit: '1' })
@@ -127,8 +128,8 @@ export const nominatim = createNominatim()
 // ── Pre-downloaded OSM data ──────────────────────────────────────────────────
 
 export class OsmDataMissingError extends Error {
-  constructor(cityId: string) {
-    super(`OSM data for ${cityId} has not been built yet. Run agents/data-jobs/build-osm-data.sh or the osm-data workflow.`)
+  constructor(areaId: string) {
+    super(`OSM data for ${areaId} has not been built yet. Run agents/data-jobs/build-osm-data.sh or the osm-data workflow.`)
   }
 }
 
@@ -136,24 +137,24 @@ export interface NearbyPlace extends OsmPlace {
   distanceMiles: number
 }
 
-function datasetFor(cityId: string, datasets: Record<string, OsmDataset>): OsmDataset {
-  const dataset = datasets[cityId]
-  if (!dataset || dataset.generatedAt === null) throw new OsmDataMissingError(cityId)
+function datasetFor(areaId: string, datasets: Record<string, OsmDataset>): OsmDataset {
+  const dataset = datasets[areaId]
+  if (!dataset || dataset.generatedAt === null) throw new OsmDataMissingError(areaId)
   return dataset
 }
 
 /**
- * Open places near a point in a launch city's OSM data, nearest first.
- * Returns [] outside launch-city areas (there is no data there).
+ * Open places near a point in a launch area's OSM data, nearest first.
+ * Returns [] outside launch areas (there is no data there).
  */
 export function findOsmPlaces(
   point: LatLng,
   options: { radiusMiles: number; category?: Category; limit?: number },
   datasets: Record<string, OsmDataset> = OSM_DATASETS,
 ): NearbyPlace[] {
-  const city = launchCityCovering(point)
-  if (!city) return []
-  return datasetFor(city.id, datasets)
+  const area = launchAreaCovering(point)
+  if (!area) return []
+  return datasetFor(area.id, datasets)
     .places.filter((place) => !place.closed && (!options.category || place.categories.includes(options.category)))
     .map((place) => ({ ...place, distanceMiles: Math.round(distanceMiles(point, place) * 10) / 10 }))
     .filter((place) => place.distanceMiles <= options.radiusMiles)
@@ -184,7 +185,10 @@ export function nameSimilarity(a: string, b: string): number {
 
 export const NAME_MATCH_THRESHOLD = 0.85
 
-/** V1a: the OSM place that best matches a candidate's name within the radius, if similarity ≥ 0.85. */
+/**
+ * V1a: the OSM place that best matches a candidate's name within the radius, if similarity ≥ 0.85.
+ * In a launch area, a candidate with no match here falls back to the website check (V1b).
+ */
 export function matchOsmPlace(
   name: string,
   point: LatLng,

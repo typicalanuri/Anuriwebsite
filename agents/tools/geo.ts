@@ -1,7 +1,7 @@
-import launchCitiesJson from '../data/launch-cities.json'
-import { LaunchCity, type LatLng } from '../schemas.ts'
+import launchAreasJson from '../data/launch-areas.json'
+import { LaunchArea, type LatLng, type Locality } from '../schemas.ts'
 
-export const LAUNCH_CITIES: LaunchCity[] = LaunchCity.array().parse(launchCitiesJson)
+export const LAUNCH_AREAS: LaunchArea[] = LaunchArea.array().parse(launchAreasJson)
 
 const EARTH_RADIUS_MILES = 3958.8
 const toRadians = (degrees: number) => (degrees * Math.PI) / 180
@@ -20,13 +20,22 @@ export function roundForPrivacy(point: LatLng): LatLng {
   return { lat: round(point.lat), lng: round(point.lng) }
 }
 
-/** The launch city whose OSM coverage area contains this point, if any. */
-export function launchCityCovering(point: LatLng, cities: LaunchCity[] = LAUNCH_CITIES): LaunchCity | null {
-  return cities.find((city) => distanceMiles(point, city) <= city.coverageMiles) ?? null
+/** True when the point is inside any of the area's locality circles. */
+export function areaCovers(area: LaunchArea, point: LatLng): boolean {
+  return area.localities.some((locality) => distanceMiles(point, locality) <= locality.coverageMiles)
 }
 
-/** A launch city matching typed text such as "Atlanta, GA", without any network call. */
-export function launchCityByName(text: string, cities: LaunchCity[] = LAUNCH_CITIES): LaunchCity | null {
+/** The launch area whose OSM coverage contains this point, if any. */
+export function launchAreaCovering(point: LatLng, areas: LaunchArea[] = LAUNCH_AREAS): LaunchArea | null {
+  return areas.find((area) => areaCovers(area, point)) ?? null
+}
+
+/** A launch-area locality matching typed text such as "Roswell, GA", without any network call. */
+export function localityByName(text: string, areas: LaunchArea[] = LAUNCH_AREAS): { area: LaunchArea; locality: Locality } | null {
   const normalized = text.trim().toLowerCase().replace(/\s+/g, ' ')
-  return cities.find((city) => city.aliases.includes(normalized)) ?? null
+  for (const area of areas) {
+    const locality = area.localities.find((l) => l.aliases.includes(normalized))
+    if (locality) return { area, locality }
+  }
+  return null
 }

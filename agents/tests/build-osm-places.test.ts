@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { buildDataset, parseGeojsonSeq, toOsmPlace } from '../data-jobs/build-osm-places.ts'
-import { LAUNCH_CITIES } from '../tools/geo.ts'
+import { LAUNCH_AREAS } from '../tools/geo.ts'
 
-const atlanta = LAUNCH_CITIES.find((city) => city.id === 'atlanta-ga')!
+const atlanta = LAUNCH_AREAS.find((area) => area.id === 'atlanta-ga')!
 
 const feature = (properties: Record<string, string | number>, coordinates: unknown, type = 'Point') => ({
   type: 'Feature' as const,
@@ -54,6 +54,9 @@ describe('build-osm-places', () => {
     expect(toOsmPlace(feature({ '@type': 'node', '@id': 1, sport: 'yoga' }, [-84.39, 33.75]), atlanta)).toBeNull()
     expect(toOsmPlace(feature({ '@type': 'node', '@id': 2, name: 'Cafe', amenity: 'cafe' }, [-84.39, 33.75]), atlanta)).toBeNull()
     expect(toOsmPlace(feature({ '@type': 'node', '@id': 3, name: 'Savannah Yoga', sport: 'yoga' }, [-81.09, 32.08]), atlanta)).toBeNull()
+    // North Alpharetta is outside Atlanta's 25 miles but inside Alpharetta's own circle.
+    expect(toOsmPlace(feature({ '@type': 'node', '@id': 5, name: 'Alpharetta Yoga', sport: 'yoga' }, [-84.29, 34.13]), atlanta)).not.toBeNull()
+    expect(toOsmPlace(feature({ '@type': 'node', '@id': 6, name: 'Retirement Home', amenity: 'social_facility', social_facility: 'assisted_living' }, [-84.39, 33.75]), atlanta)).toBeNull()
     const closed = toOsmPlace(feature({ '@type': 'node', '@id': 4, name: 'Old Studio', sport: 'yoga', 'disused:shop': 'yes' }, [-84.39, 33.75]), atlanta)
     expect(closed?.closed).toBe(true)
   })

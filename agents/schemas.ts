@@ -13,20 +13,31 @@ export interface LatLng {
   lng: number
 }
 
-export const LaunchCity = z.object({
-  id: z.string(),
+/** A city or suburb inside a launch area, with its own centre and coverage radius. */
+export const Locality = z.object({
   name: z.string(),
-  state: z.string().length(2),
-  /** Lower-case inputs that resolve to this city without a geocoding call. */
+  /** Lower-case inputs that resolve to this locality without a geocoding call. */
   aliases: z.array(z.string()),
   lat: z.number(),
   lng: z.number(),
-  /** Pre-downloaded OSM data covers this radius around the city centre. */
+  /** Pre-downloaded OSM data covers this radius around the locality's centre. */
   coverageMiles: z.number().positive(),
+})
+export type Locality = z.infer<typeof Locality>
+
+/**
+ * A metro area with pre-downloaded OSM data (plan §3.6), e.g. Atlanta + nearby suburbs.
+ * Its coverage is the union of its localities' circles; it has one OSM dataset.
+ */
+export const LaunchArea = z.object({
+  id: z.string(),
+  name: z.string(),
+  state: z.string().length(2),
   /** Geofabrik extract path, e.g. "north-america/us/georgia". */
   geofabrikRegion: z.string(),
+  localities: z.array(Locality).min(1),
 })
-export type LaunchCity = z.infer<typeof LaunchCity>
+export type LaunchArea = z.infer<typeof LaunchArea>
 
 /** A place from the pre-downloaded OpenStreetMap data. Contact details here are trusted (V5). */
 export const OsmPlace = z.object({
@@ -50,8 +61,8 @@ export const OsmPlace = z.object({
 export type OsmPlace = z.infer<typeof OsmPlace>
 
 export const OsmDataset = z.object({
-  cityId: z.string(),
-  /** null until the osm-data job has built this city's data. */
+  areaId: z.string(),
+  /** null until the osm-data job has built this area's data. */
   generatedAt: z.string().nullable(),
   attribution: z.string(),
   places: z.array(OsmPlace),
@@ -63,8 +74,8 @@ export interface ResolvedPlace extends LatLng {
   label: string
   city: string | null
   state: string | null
-  /** Set when the point is inside a launch city's OSM coverage area. */
-  launchCityId: string | null
+  /** Set when the point is inside a launch area's OSM coverage. */
+  launchAreaId: string | null
 }
 
 /** One web page found by Claude's web search. */

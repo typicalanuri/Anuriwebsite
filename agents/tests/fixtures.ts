@@ -20,7 +20,7 @@ export function place(overrides: Partial<OsmPlace> & Pick<OsmPlace, 'ref' | 'nam
 
 /** A small Atlanta dataset: two yoga studios, a closed gym, a therapist, a market far out of town. */
 export const ATLANTA_DATASET: OsmDataset = {
-  cityId: 'atlanta-ga',
+  areaId: 'atlanta-ga',
   generatedAt: '2026-11-16T06:00:00Z',
   attribution: '© OpenStreetMap contributors',
   places: [

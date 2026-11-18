@@ -36,7 +36,7 @@
 │    jobs step by step                                                            │
 │                                        Scheduled functions (≤ 30 s each)        │
 │                                        daily-quote      generate today's quote  │
-│                                        prewarm          advance launch-city jobs│
+│                                        prewarm          advance launch-area jobs│
 │                                                                                 │
 │  Netlify Blobs: cache · job state (LangGraph checkpoints) · rate-limit counters │
 └─────────────────────────────────────────┬───────────────────────────────────────┘
@@ -60,7 +60,7 @@ Free-plan Netlify functions are cut off after about 10–30 s (sources disagree;
 
 The progress status from each step drives the monospace status line in the UI ("searching movement…", "verifying 7 places…").
 
-The **launch cities** (§3.6) are generated ahead of time by the `prewarm` scheduled function, using the same step runner. Most users therefore get cached results and never wait.
+Results for the **launch area** (§3.6) are generated ahead of time by the `prewarm` scheduled function, using the same step runner. Most users therefore get cached results and never wait.
 
 ### Stack choices
 
@@ -72,12 +72,12 @@ The **launch cities** (§3.6) are generated ahead of time by the `prewarm` sched
 | LLM | **Claude via `@langchain/anthropic` (`ChatAnthropic`)**, which wraps the official `@anthropic-ai/sdk` | Paid (allowed) | Tool calling and `withStructuredOutput` (zod schemas). Claude Sonnet 5.5 (`claude-sonnet-5-5`) for search, extraction and notes; Claude Opus 5.5 (`claude-opus-5-5`) for quote drafts. Both set via env vars. Thinking is adaptive and controlled with `effort` (`low` for steps that must be fast). Requests opt into server-side refusal fallbacks. |
 | Web search | **Claude's server-side web search tool** (`web_search_20260209`, via `@anthropic-ai/sdk`) | Paid per search + tokens | Runs on Anthropic's servers inside one Messages request, so nothing extra to host. Returns `web_search_tool_result` blocks plus text with `web_search_result_location` citations (URL, title, cited text), which become `SearchHit`s. `max_uses` caps searches per request. Phase 0 also times the basic `web_search_20250305` variant in case it fits the step budget better. |
 | Page content | **`fetch` + `@mozilla/readability` + `linkedom`** | Free (Apache-2.0 / ISC) | The V4 claim check needs the source page's own text, not the search tool's summary. |
-| Geocoding | **OSM Nominatim** (`/search`, `/reverse`) | Free | Text or lat/lng → city, state, coordinates. Max 1 request/s, a real `User-Agent` with contact email, cache results. Launch cities are pre-geocoded in a data file. |
-| Place check | **Pre-downloaded OSM data**: a weekly GitHub Actions job downloads the **Geofabrik** extract for each launch city's state, filters it with **`osmium`** to the wellness tags in `osm-tags.ts`, and commits one JSON file per launch city (`agents/data/osm-places/{city}.json`) | Free | Name, `addr:*`, phone, website, opening hours, lifecycle and `check_date` tags, coordinates. Lookups are in-memory and take milliseconds. Live Overpass was dropped: in Phase 0 the public servers returned 502s or took 18 s+ for a tiny query. The commit triggers a normal Netlify deploy, so the data ships with the functions and works offline in local dev. |
+| Geocoding | **OSM Nominatim** (`/search`, `/reverse`) | Free | Text or lat/lng → city, state, coordinates. Max 1 request/s, a real `User-Agent` with contact email, cache results. Launch-area cities and suburbs are pre-geocoded in a data file. |
+| Place check | **Pre-downloaded OSM data**: a weekly GitHub Actions job downloads the **Geofabrik** extract for each launch area's state, filters it with **`osmium`** to the wellness tags in `osm-tags.ts`, and commits one JSON file per launch area (`agents/data/osm-places/{area}.json`) | Free | Name, `addr:*`, phone, website, opening hours, lifecycle and `check_date` tags, coordinates. Lookups are in-memory and take milliseconds. Live Overpass was dropped: in Phase 0 the public servers returned 502s or took 18 s+ for a tiny query. The commit triggers a normal Netlify deploy, so the data ships with the functions and works offline in local dev. |
 | Fuzzy matching | **`fastest-levenshtein`** | Free (MIT) | Name similarity for V1a. |
 | Distance / geohash | Haversine in plain TS · **`ngeohash`** | Free (MIT) | No API needed. |
 | Validation | **zod** | Free (MIT) | Request validation and LLM structured-output schemas in one place. |
-| Scheduled jobs | **Netlify scheduled functions** | Free | Daily quote and launch-city prewarm. 30 s limit per run. |
+| Scheduled jobs | **Netlify scheduled functions** | Free | Daily quote and launch-area prewarm. 30 s limit per run. |
 | Cache | **Netlify Blobs** | Free | Results only need refreshing about once a day. Replaces Supabase. |
 | Rate limiting | Netlify's built-in function rate limiting if the free plan includes it; otherwise a per-IP counter in Blobs | Free | Caps Claude API spend from abuse. |
 | Observability | **LangSmith** (free Developer plan) via `LANGSMITH_TRACING=true` | Free tier | Traces every node, tool call and token count; runs eval datasets (§7). Langfuse is the free fallback. |
@@ -136,7 +136,7 @@ Every node runs as **one step call** (§2) and must finish within ~8 s.
 
 ```
           ┌──────────────────┐
- START ──▶│ resolve_location │  Nominatim (or launch-city table) → {city, state, lat, lng}; non-US → stop with a friendly message
+ START ──▶│ resolve_location │  Nominatim (or launch-area table) → {city, state, lat, lng}; non-US → stop with a friendly message
           └────────┬─────────┘
                    ▼
           ┌──────────────────┐
@@ -180,13 +180,13 @@ Every node runs as **one step call** (§2) and must finish within ~8 s.
 
 Phase 0 measured one basic web search at 6.4 s, so each category's search runs as **its own step** (one category per call) rather than all three in one superstep.
 
-The category → OSM tag map lives in `agents/data/osm-tags.ts`:
+The category → OSM tag rules live in `agents/data/osm-tags.ts` (tuned 2026-11-17 after the first Atlanta build: 2,635 places, 59% parks, few therapists):
 
 | Category | OSM tags |
 |---|---|
-| Movement | `leisure=fitness_centre`, `leisure=sports_centre`, `sport=yoga`, `sport=pilates`, `leisure=park` (walking groups) |
-| Mind | `healthcare=psychotherapist`, `healthcare=counselling`, `amenity=social_facility`, `amenity=community_centre` |
-| Nutrition | `shop=health_food`, `amenity=marketplace` (farmers markets), `healthcare=dietitian`, `shop=greengrocer` |
+| Movement | `leisure=fitness_centre`, `leisure=sports_centre`, `sport=yoga`, `sport=pilates`. Parks removed: a park on its own isn't a resource; walking groups can still be found by web search and verified by website. |
+| Mind | `healthcare=psychotherapist`, `healthcare=counselling`, `healthcare=psychologist`, `healthcare=doctor` **with** `healthcare:speciality=psychiatry`, `amenity=social_facility` **only** for support services (`social_facility:for` = mental_health / women / abused / victim / drug_addicted, or `social_facility` = outreach / ambulatory_care; assisted living, nursing and group homes excluded), `amenity=community_centre` |
+| Nutrition | `healthcare=dietitian`, `healthcare=nutrition_counselling`, `shop=health_food`, `amenity=marketplace` (farmers markets), `shop=greengrocer` |
 
 ### 3.3 State
 
@@ -214,15 +214,17 @@ A candidate is shown **only if every hard check passes**. These checks are plain
 
 V1 has two paths, chosen by **where the user is**, not tried one after the other:
 
-- **Inside a launch-city area** (within `coverageMiles` of a city in `launch-cities.json`, today only **Atlanta, GA**): the pre-downloaded OSM data is the source of truth. A place passes V1 **only through path A (OSM)**. A candidate that isn't in the OSM data is dropped; there is no website fallback.
-- **Everywhere else in the US**: there is no OSM data, so places pass V1 through **path B (website)**. The UI labels these results "Verified via website".
+- **Inside a launch area** (today the **Atlanta metro**: Atlanta, Sandy Springs, Dunwoody, Roswell, Alpharetta, see §3.6): a place passes V1 through **path A (OSM)** when it's in the pre-downloaded data, **otherwise through path B (website)**. This applies to all categories (relaxed 2026-11-17, because OSM has few therapists and dietitians).
+- **Everywhere else in the US**: there is no OSM data, so places pass V1 only through **path B (website)**.
 
-In launch-city areas, the OSM data also seeds the candidate list directly (OSM places near the user in each category), so results don't depend on web search finding them. Web search there is used for the notes and tags (V4).
+The UI labels path B results "Verified via website".
+
+In launch areas, the OSM data also seeds the candidate list directly (OSM places near the user in each category), so results don't depend on web search finding them. Web search there is used for the notes and tags (V4).
 
 | # | Check | How | Hard / soft |
 |---|---|---|---|
-| V1a | **The place exists (OSM)** — launch-city areas | The pre-downloaded OSM data has a place whose `name` matches the candidate with similarity ≥ 0.85 and distance ≤ `radiusMiles` | Hard, the only V1 path in launch-city areas |
-| V1b | **The place exists (website)** — outside launch-city areas | The official website is reachable (V3), the fetched page contains the place name and a street address **verbatim**, and Nominatim geocodes that address to a point ≤ `radiusMiles` away | Hard, the only V1 path outside launch-city areas |
+| V1a | **The place exists (OSM)** — launch areas | The pre-downloaded OSM data has a place whose `name` matches the candidate with similarity ≥ 0.85 and distance ≤ `radiusMiles` | Hard (one of V1a / V1b) |
+| V1b | **The place exists (website)** — fallback in launch areas, only path elsewhere | No OSM match, but: the official website is reachable (V3), the fetched page contains the place name and a street address **verbatim**, and Nominatim geocodes that address to a point ≤ `radiusMiles` away | Hard (one of V1a / V1b) |
 | V2 | **Not marked closed** | No OSM lifecycle prefix (`disused:*`, `abandoned:*`, `was:*`), `opening_hours` not `closed`; **and** either the website works (V3) or a source page dated in the last 12 months mentions the place | Hard |
 | V3 | **Website works** | `fetch` HEAD/GET, following redirects, returns 2xx/3xx within 5 s. Domain matches the OSM `website` / `contact:website` tag, if OSM has one | Hard if a website is listed |
 | V4 | **Claims are backed by sources** | Every tag/claim must appear in page text fetched by us (not the search tool's summary). Substring/fuzzy match first, then an LLM entailment check as a fallback | Hard: an unsupported tag is **removed**; the resource is kept |
@@ -236,14 +238,23 @@ The full `verification` record is returned to the client so the UI can show a "V
 
 The **Mind** category always shows a fixed, hand-checked crisis entry: **988 Suicide & Crisis Lifeline** (US only at launch). It comes from `agents/data/crisis-resources.json`, **not from the agent**, so it can never be hallucinated or dropped.
 
-### 3.6 Launch cities
+### 3.6 Launch area: Atlanta metro
 
-`agents/data/launch-cities.json` lists the launch cities with pre-geocoded coordinates, their state's Geofabrik extract, and a `coverageMiles` radius. **Today it has one entry: Atlanta, GA.** Each launch city gets:
+`agents/data/launch-areas.json` lists the launch areas. Each area has a Geofabrik extract and a list of **localities** (cities and suburbs), each with its own centre, typed-name aliases and coverage radius. The area's coverage is the union of its localities' circles. **Today there is one area, the Atlanta metro:**
 
-1. **OSM data**: the weekly `osm-data` GitHub Actions job downloads the state extract (e.g. `georgia-latest.osm.pbf`), keeps only wellness tags within `coverageMiles` of the city, and commits `agents/data/osm-places/{city}.json`. The job can also be run by hand (`workflow_dispatch`), and locally with `brew install osmium-tool`.
-2. **Prewarmed results**: the `prewarm` scheduled function walks through the cities, advancing one job per run within its 30 s limit, and refreshes each city's cache about once a week.
+| Locality | Coverage | Note |
+|---|---|---|
+| Atlanta | 25 mi | Covers the centres of all four suburbs below |
+| Sandy Springs, Dunwoody, Roswell, Alpharetta | 10 mi each | Extends coverage north (north Alpharetta is ~27 mi from downtown), and "Roswell, GA" resolves to Roswell's own centre, not downtown Atlanta |
 
-Adding a city = one entry in the JSON file; the next job run builds its data.
+Plain "Roswell" isn't an alias (Roswell, NM is better known); it goes through Nominatim.
+
+The area gets:
+
+1. **OSM data**: the weekly `osm-data` GitHub Actions job downloads the state extract (e.g. `georgia-latest.osm.pbf`), keeps the wellness places inside the area's coverage, and commits `agents/data/osm-places/{area}.json`. It can also be run by hand (`workflow_dispatch`), and locally with `brew install osmium-tool`.
+2. **Prewarmed results**: the `prewarm` scheduled function walks through each locality, advancing one job per run within its 30 s limit, and refreshes the cache about once a week.
+
+Adding a suburb = one locality entry and a re-run of the job. Adding a new metro = one area entry, a re-run, and one import in `osm-places/index.ts`.
 
 ---
 
@@ -334,7 +345,7 @@ Set up evaluation **before** tuning prompts.
 
 | Dataset | Contents | Metrics | Target |
 |---|---|---|---|
-| `resources-golden` | 12 **US** locations: large city, mid-size, rural, ambiguous ("Portland"), plus one non-US input to check the rejection message | % passing V1–V3 (reported separately for Atlanta / OSM and other cities / website) · OSM coverage: share of known Atlanta wellness places found in the data · % working URLs · hallucination rate · avg distance · **steps per job and slowest step** · web_search calls and cost per job | ≥ 95% pass V1–V3, **0** contact details not from OSM / Nominatim / verbatim site text, no step over 8 s |
+| `resources-golden` | 12 **US** locations: large city, mid-size, rural, ambiguous ("Portland"), plus one non-US input to check the rejection message | % passing V1–V3 (reported separately for the Atlanta metro and other cities, and V1a vs V1b share in the metro) · OSM coverage: share of known Atlanta-metro wellness places found in the data · % working URLs · hallucination rate · avg distance · **steps per job and slowest step** · web_search calls and cost per job | ≥ 95% pass V1–V3, **0** contact details not from OSM / Nominatim / verbatim site text, no step over 8 s |
 | `quotes-tone` | 50 generated quotes | Pass rate on the tone rubric, judged by an LLM and spot-checked by a person | ≥ 90% |
 
 Run these as LangSmith experiments from GitHub Actions on every PR that changes prompts or graph code. Unit tests (Vitest) mock the Claude API, Nominatim and page fetches, and use a small OSM data fixture, so they don't depend on the network or spend money.
@@ -346,8 +357,8 @@ Run these as LangSmith experiments from GitHub Actions on every PR that changes 
 - **Secrets** (`CLAUDE_API_KEY`, `LANGSMITH_API_KEY`) are Netlify environment variables scoped to functions, never `VITE_*` vars. Non-secret settings: `CLAUDE_MODEL_FAST`, `CLAUDE_MODEL_QUOTE`, `NOMINATIM_URL`, `OSM_CONTACT_EMAIL` (used in the `User-Agent`, as Nominatim requires).
 - **Location privacy:** round lat/lng to 2 decimals (≈ 1 km) on arrival. Never log raw coordinates. Cache by geohash, not by user. State this in the privacy policy.
 - **Prompt injection from web pages:** wrap search results and page text as quoted, untrusted data in prompts. Tools are read-only; the LLM never decides which URLs get fetched beyond the cited sources. Final contact data comes only from OSM, Nominatim or verbatim site text (V5).
-- **Cost control:** The Claude API bills **both tokens and each web search**. Limits: 2–3 queries per category, at most 2 refine loops, aggressive caching, launch-city prewarming, per-IP job limits, and a monthly spend limit in the Claude Console. Measure real cost per uncached job in Phase 0 and in `resources-golden` before setting the limits.
-- **Free-service etiquette:** follow the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) (≤ 1 req/s, valid `User-Agent`, cache results). Geofabrik extracts are downloaded once a week per state. Serverless instances can't share an in-memory throttle, so keep a "last request" timestamp in Blobs and lean on the cache and the pre-geocoded launch cities.
+- **Cost control:** The Claude API bills **both tokens and each web search**. Limits: 2–3 queries per category, at most 2 refine loops, aggressive caching, launch-area prewarming, per-IP job limits, and a monthly spend limit in the Claude Console. Measure real cost per uncached job in Phase 0 and in `resources-golden` before setting the limits.
+- **Free-service etiquette:** follow the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) (≤ 1 req/s, valid `User-Agent`, cache results). Geofabrik extracts are downloaded once a week per state. Serverless instances can't share an in-memory throttle, so keep a "last request" timestamp in Blobs and lean on the cache and the pre-geocoded launch-area localities.
 - **Legal:** OSM data is under the ODbL. Show "© OpenStreetMap contributors" wherever OSM data appears. Disclaimer on the Resources page: "anuri doesn't endorse providers; always confirm details directly."
 
 ---
@@ -385,8 +396,8 @@ anuri-app/
 │   │   └── quotes/               state.ts · nodes.ts · graph.ts · prompts.ts
 │   ├── data/
 │   │   ├── crisis-resources.json
-│   │   ├── launch-cities.json
-│   │   ├── osm-places/           one JSON per launch city, written by the osm-data job
+│   │   ├── launch-areas.json
+│   │   ├── osm-places/           one JSON per launch area, written by the osm-data job
 │   │   ├── osm-tags.ts
 │   │   ├── fallback-quotes.json
 │   │   └── quote-blocklist.txt
@@ -406,11 +417,11 @@ anuri-app/
 | Phase | Deliverable | Done when |
 |---|---|---|
 | **0 — Setup & spike** ✅ (local) | `develop-JS` branch, `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, latency spike. Results (2026-11-17, local): basic web search 6.4 s / 5 citations; newer web search 9.1 s / 0 citations; Nominatim 0.4–1.0 s; LangChain → Claude 0.9 s; Overpass unusable (502s, 18 s+). | Done locally. Still to do on a deploy preview: LangSmith trace, and the free-plan function time limit (free check: a function that just waits). |
-| **1 — Tools** (1–2 days) — code ✅ 2026-11-17, Atlanta data not built yet | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-cities.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
+| **1 — Tools** (1–2 days) — code ✅ 2026-11-17, Atlanta data not built yet | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-areas.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
 | **2 — Quote Agent** (1 day) | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
 | **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for Atlanta and 5 other US cities |
 | **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
-| **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for launch cities, rate limits, job locks/expiry, error format | Launch cities served from cache; cached p95 < 300 ms on a deploy preview |
+| **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for the launch area, rate limits, job locks/expiry, error format | Launch-area localities served from cache; cached p95 < 300 ms on a deploy preview |
 | **6 — Frontend** (2–3 days) | `api.ts`, geolocation + manual input, step loop with status line, new `ResourceCard` fields, loading/empty/error/US-only states, OSM credit, quote wiring, `agentsEnabled` flag | Resources and Daily pages run on live data in a deploy preview; static fallback when the flag is off |
 | **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, Claude Console spend limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
 | *Later* | **Attributed quotes** (Wikiquote + `verify_attr` + `quotes-attributed` precision eval ≥ 95%); international locations; streamed progress; user-saved resources; "report a closed place" link; personalized quote themes; more categories (e.g. "Care": OB-GYN, pelvic-floor PT) | — |
@@ -421,13 +432,13 @@ anuri-app/
 
 Decided 2026-11-12:
 
-1. **OSM coverage:** ✅ OSM is good enough for launch. **Updated 2026-11-17:** OSM data is **pre-downloaded** (Geofabrik + osmium, weekly GitHub Actions job) instead of queried live through Overpass. In launch-city areas (Atlanta) OSM is the only way a place is verified; outside them, the website check (V1b) is used. Keep `osm.ts` provider-independent.
+1. **OSM coverage:** ✅ OSM is good enough for launch. **Updated 2026-11-17:** OSM data is **pre-downloaded** (Geofabrik + osmium, weekly GitHub Actions job) instead of queried live through Overpass. First build (2,635 places) led to tuning the tag rules (no parks; social facilities only for support services; psychiatrists, psychologists and nutrition counselling added). In the launch area, a place is verified through OSM **or**, if it isn't there, through the website check (V1b), for all categories; elsewhere through the website check only. Keep `osm.ts` provider-independent.
 2. **Search provider:** ✅ **Claude's server-side `web_search` tool**, the **basic `web_search_20250305` variant with 1 search per request** (Phase 0: 6.4 s with citations vs 9.1 s and no citations for `web_search_20260209`). Nothing to host; paid per search. SearXNG and DuckDuckGo are dropped.
 3. **Geography at launch:** ✅ **US only.** 988 is the only crisis line; V6 uses US license types; non-US locations get a friendly "US only for now" message.
 4. **Quote mix:** ✅ **Original quotes only** at launch; attributed quotes move to *Later*.
-5. **Hosting:** ✅ **Netlify free plan, everything on Netlify.** The backend is TypeScript (LangGraph.js) in Netlify Functions; uncached resource searches run as a sequence of short steps; launch cities are generated ahead of time by a scheduled function. Work happens on the `develop-JS` branch.
+5. **Hosting:** ✅ **Netlify free plan, everything on Netlify.** The backend is TypeScript (LangGraph.js) in Netlify Functions; uncached resource searches run as a sequence of short steps; the launch area is generated ahead of time by a scheduled function. Work happens on the `develop-JS` branch.
 6. **LLM provider:** ✅ **Claude** (decided 2026-11-17), replacing OpenAI. API key in `CLAUDE_API_KEY`.
-7. **Launch cities:** ✅ **Atlanta, GA only** for now (decided 2026-11-17). More cities = more entries in `launch-cities.json`.
+7. **Launch area:** ✅ **Atlanta metro**: Atlanta, Sandy Springs, Dunwoody, Roswell and Alpharetta (decided 2026-11-17). More suburbs or metros = more entries in `launch-areas.json`.
 8. **Step budget:** ✅ ~8 s per step holds locally with the basic web search (6.4 s). Each category's search runs as its **own step** for margin. Still to confirm on a deploy preview.
 
 Still open:
