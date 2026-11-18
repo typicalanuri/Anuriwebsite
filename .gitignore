@@ -25,3 +25,6 @@ dist-ssr
 
 # Netlify local state
 .netlify
+
+# Eval reports (local only)
+agents/evals/results/

@@ -281,7 +281,9 @@ START ─▶ pick_theme ─▶ draft_original ─▶ tone_review ─▶ END
   - medical or diet claims ("detox", "burn fat", "cure")
   - shame or hustle framing
   - more than 25 words
-  - clichés found in `agents/data/quote-blocklist.txt`
+  - clichés found in `agents/data/quote-blocklist.json`
+
+  Rule checks (length, blocklist, banned phrases, emoji, attributions, repeats) run first and cost nothing; only drafts that pass them get the LLM review. If the review itself fails, the draft is not published. Fallback quotes are cached for the day too, so an outage costs one attempt per day.
 
 ### 4.3 Output
 
@@ -304,6 +306,7 @@ All functions live in the same Netlify site, under `/api/*` (set with each funct
 ```
 GET  /api/quote?date=2026-11-12
      → 200 Quote                       (read from Blobs; if missing, generate once and cache)
+     → 400 if date is not within one day of today (US Eastern), so nobody can trigger generation for arbitrary dates
 
 POST /api/resources
      body: ResourceRequest
@@ -377,7 +380,7 @@ anuri-app/
 │   ├── resources.mts             POST /api/resources
 │   ├── resources-step.mts        POST /api/resources/jobs/:jobId/step
 │   ├── healthz.mts               GET  /api/healthz
-│   ├── daily-quote.mts           scheduled: @daily
+│   ├── daily-quote.mts           scheduled: 05:00 UTC (today + tomorrow, US Eastern)
 │   └── prewarm.mts               scheduled: e.g. every 15 min
 ├── agents/                       server-only code (own tsconfig, never imported by src/)
 │   ├── config.ts                 env vars, model names
@@ -393,14 +396,15 @@ anuri-app/
 │   │   └── url-check.ts
 │   ├── graphs/
 │   │   ├── resources/            state.ts · nodes.ts · verify.ts · graph.ts · prompts.ts
-│   │   └── quotes/               state.ts · nodes.ts · graph.ts · prompts.ts
+│   │   └── quotes/               state.ts · nodes.ts · graph.ts · prompts.ts · checks.ts · models.ts
 │   ├── data/
 │   │   ├── crisis-resources.json
 │   │   ├── launch-areas.json
 │   │   ├── osm-places/           one JSON per launch area, written by the osm-data job
 │   │   ├── osm-tags.ts
 │   │   ├── fallback-quotes.json
-│   │   └── quote-blocklist.txt
+│   │   ├── quote-blocklist.json
+│   │   └── quote-themes.ts
 │   ├── data-jobs/
 │   │   └── build-osm-places.ts   osmium GeoJSON → osm-places/{city}.json
 │   ├── evals/                    datasets + LangSmith eval runners
@@ -417,8 +421,8 @@ anuri-app/
 | Phase | Deliverable | Done when |
 |---|---|---|
 | **0 — Setup & spike** ✅ (local) | `develop-JS` branch, `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, latency spike. Results (2026-11-17, local): basic web search 6.4 s / 5 citations; newer web search 9.1 s / 0 citations; Nominatim 0.4–1.0 s; LangChain → Claude 0.9 s; Overpass unusable (502s, 18 s+). | Done locally. Still to do on a deploy preview: LangSmith trace, and the free-plan function time limit (free check: a function that just waits). |
-| **1 — Tools** (1–2 days) — code ✅ 2026-11-17, Atlanta data not built yet | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-areas.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
-| **2 — Quote Agent** (1 day) | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
+| **1 — Tools** (1–2 days) ✅ 2026-11-17 (Atlanta metro data: 940 places) | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-areas.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
+| **2 — Quote Agent** (1 day) — code ✅ 2026-11-17, eval not run yet | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
 | **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for Atlanta and 5 other US cities |
 | **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
 | **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for the launch area, rate limits, job locks/expiry, error format | Launch-area localities served from cache; cached p95 < 300 ms on a deploy preview |

@@ -87,3 +87,14 @@ export interface SearchHit {
   /** Passages Claude cited from this page. */
   citedText: string[]
 }
+
+/** The daily quote (plan §4.3). Original quotes only at launch; "attributed" comes later. */
+export const Quote = z.object({
+  text: z.string().min(1),
+  kind: z.literal('original'),
+  author: z.literal('anuri'),
+  theme: z.string(),
+  /** yyyy-mm-dd */
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+})
+export type Quote = z.infer<typeof Quote>
