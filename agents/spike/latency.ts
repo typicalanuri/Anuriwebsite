@@ -10,8 +10,11 @@ import Anthropic from '@anthropic-ai/sdk'
 import { ChatAnthropic } from '@langchain/anthropic'
 import { agentsConfig, userAgent } from '../config.ts'
 
-export type ProbeName = 'web_search' | 'web_search_basic' | 'overpass' | 'nominatim' | 'langchain'
-export const PROBES: ProbeName[] = ['web_search', 'web_search_basic', 'overpass', 'nominatim', 'langchain']
+export type ProbeName = 'web_search' | 'web_search_basic' | 'nominatim' | 'langchain'
+export const PROBES: ProbeName[] = ['web_search', 'web_search_basic', 'nominatim', 'langchain']
+/** Probes that call the Claude API and cost money. They only run when named explicitly. */
+export const PAID_PROBES: ProbeName[] = ['web_search', 'web_search_basic', 'langchain']
+export const FREE_PROBES = PROBES.filter((name) => !PAID_PROBES.includes(name))
 
 export interface ProbeResult {
   probe: ProbeName
@@ -20,9 +23,6 @@ export interface ProbeResult {
   detail?: Record<string, unknown>
   error?: string
 }
-
-// Downtown Atlanta, the first launch city.
-const ATLANTA = { lat: 33.749, lng: -84.388 }
 
 async function time(probe: ProbeName, run: () => Promise<Record<string, unknown>>): Promise<ProbeResult> {
   const started = performance.now()
@@ -94,24 +94,6 @@ const probes: Record<ProbeName, () => Promise<Record<string, unknown>>> = {
   /** Basic web search tool, timed for comparison: may be faster per step. */
   web_search_basic: () => claudeWebSearch('web_search_20250305'),
 
-  async overpass() {
-    const radiusM = 16000 // ~10 miles
-    const query = `[out:json][timeout:8];
-(
-  nwr(around:${radiusM},${ATLANTA.lat},${ATLANTA.lng})["sport"~"yoga|pilates"];
-  nwr(around:${radiusM},${ATLANTA.lat},${ATLANTA.lng})["leisure"="fitness_centre"];
-);
-out center tags 100;`
-    const res = await fetch(agentsConfig.overpassUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': userAgent() },
-      body: new URLSearchParams({ data: query }),
-      signal: AbortSignal.timeout(10_000),
-    })
-    if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`)
-    const json = (await res.json()) as { elements: unknown[] }
-    return { elements: json.elements.length }
-  },
 
   async nominatim() {
     if (!agentsConfig.osmContactEmail) {
@@ -133,9 +115,12 @@ out center tags 100;`
   },
 }
 
-/** Runs the chosen probes in parallel and reports each one's time. */
+/**
+ * Runs the chosen probes in parallel and reports each one's time.
+ * With no selection, only the free probes run: paid ones must be named.
+ */
 export async function runLatencySpike(only?: ProbeName[]) {
-  const selected = only?.length ? only : PROBES
+  const selected = only?.length ? only : FREE_PROBES
   const started = performance.now()
   const results = await Promise.all(selected.map((name) => time(name, probes[name])))
   return { totalMs: Math.round(performance.now() - started), results }

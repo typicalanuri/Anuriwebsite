@@ -18,7 +18,6 @@ export const agentsConfig = {
   /** Most capable model, used for drafting quotes. */
   modelQuote: env('CLAUDE_MODEL_QUOTE') ?? 'claude-opus-5-5',
   nominatimUrl: env('NOMINATIM_URL') ?? 'https://nominatim.openstreetmap.org',
-  overpassUrl: env('OVERPASS_URL') ?? 'https://overpass-api.de/api/interpreter',
   /** Required by the Nominatim usage policy (sent in the User-Agent). */
   osmContactEmail: env('OSM_CONTACT_EMAIL'),
   langsmithTracing: env('LANGSMITH_TRACING') === 'true',
