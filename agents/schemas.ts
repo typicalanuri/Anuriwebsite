@@ -88,13 +88,25 @@ export interface SearchHit {
   citedText: string[]
 }
 
-/** The daily quote (plan §4.3). Original quotes only at launch; "attributed" comes later. */
-export const Quote = z.object({
+const quoteFields = {
   text: z.string().min(1),
-  kind: z.literal('original'),
-  author: z.literal('anuri'),
   theme: z.string(),
   /** yyyy-mm-dd */
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-})
+}
+
+/**
+ * The daily quote (plan §4.3): one written by Claude or from the fallback list, shown
+ * with no author; or a real quote from the hand-checked library, shown with its author and source.
+ */
+export const Quote = z.discriminatedUnion('kind', [
+  z.object({ ...quoteFields, kind: z.literal('unattributed') }),
+  z.object({
+    ...quoteFields,
+    kind: z.literal('attributed'),
+    author: z.string().min(1),
+    /** Book, speech or interview the words come from, e.g. "Peace Is Every Step (1991)". */
+    source: z.string().min(1),
+  }),
+])
 export type Quote = z.infer<typeof Quote>

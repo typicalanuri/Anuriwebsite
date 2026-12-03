@@ -4,9 +4,9 @@
  * so every user sees the same theme on the same date.
  */
 export const QUOTE_THEMES = [
-  'morning light',
-  'unhurried walking',
-  'writing it down',
+  'morning motivation',
+  'love',
+  'gratitude',
   'rest',
   'consistency',
   'nourishment',
@@ -18,6 +18,9 @@ export const QUOTE_THEMES = [
   'small steps',
   'connection',
   'listening to your body',
+  'movement',
+  'social media break',
+  'self-care'
 ] as const
 
 export type QuoteTheme = (typeof QUOTE_THEMES)[number]

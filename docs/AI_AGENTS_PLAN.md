@@ -258,29 +258,30 @@ Adding a suburb = one locality entry and a re-run of the job. Adding a new metro
 
 ---
 
-## 4. Agent 2 — Quote Agent (original quotes only at launch)
+## 4. Agent 2 — Quote Agent (unattributed quotes + a hand-checked library of real quotes)
 
 ### 4.1 The attribution problem
 
-Famous quotes are often attributed to the wrong person, and an LLM will confidently assign quotes to people who never said them. At launch anuri therefore shows **only original quotes**, attributed `— anuri`. Verified real quotes (`attributed`) move to *Later* (§10), once a precision eval proves the checking works.
+Famous quotes are often attributed to the wrong person, and an LLM will confidently assign quotes to people who never said them. Real quotes are therefore never found or attributed by Claude. **Updated 2026-12-02:** anuri shows two kinds of quote: **unattributed quotes**, written by Claude (original or drawn from existing quotes) and shown with **no author**, not even anuri; and **real quotes from a hand-checked library** (§4.4), each checked by a person against its original source and shown with its real author. Claude never puts a name on a quote. Automatic checking of quotes (Wikiquote + `verify_attr`) stays in *Later*.
 
 ### 4.2 Graph
 
 ```
-START ─▶ pick_theme ─▶ draft_original ─▶ tone_review ─▶ END
-            │                               │
-            ▼                               └─ fail → one rewrite, then fallback quote from a hand-written list
+START ─▶ pick_theme ─┬─ library quote due ─▶ use_library ─▶ END        (no Claude call)
+            │         └─▶ draft_quote ─▶ tone_review ─▶ END
+            ▼                                    │
+   today's theme                                 └─ fail → one rewrite, then fallback quote from a hand-written list
    today's theme from DailyPage activities
    (e.g. "rest", "morning light", "consistency")
 ```
 
 - **`pick_theme`**: fixed rotation by date over the day's activities. All users see the same daily quote, so it is generated once per day by the `daily-quote` scheduled function and cached. No web search is needed, so this fits easily in 30 s.
-- **`draft_original`**: stronger model. Vision, voice and examples come from **`agents/skills/daily-quote/SKILL.md`**, a plain-Markdown guide the anuri team edits; the code adds only fixed rules (≤ 25 words, original, no cure/detox/weight claims, no emoji or attribution). The reviewer reads the same guide, so quotes are written and judged against one vision.
+- **`draft_original`**: stronger model. Vision, voice and examples come from **`agents/skills/daily-quote/SKILL.md`**, a plain-Markdown guide the anuri team edits; the code adds only fixed rules (≤ 40 words, no cure/detox/weight claims, no emoji or attribution); quotes may be original or drawn from existing quotes. The reviewer reads the same guide, so quotes are written and judged against one vision.
 - **`tone_review`**: rubric based on the design doc. Rejects:
   - toxic positivity ("just think positive", "good vibes only")
   - medical or diet claims ("detox", "burn fat", "cure")
   - shame or hustle framing
-  - more than 25 words
+  - more than 40 words
   - clichés found in `agents/data/quote-blocklist.json`
 
   Rule checks (length, blocklist, banned phrases, emoji, attributions, repeats) run first and cost nothing; only drafts that pass them get the LLM review. If the review itself fails, the draft is not published. Fallback quotes are cached for the day too, so an outage costs one attempt per day.
@@ -288,14 +289,18 @@ START ─▶ pick_theme ─▶ draft_original ─▶ tone_review ─▶ END
 ### 4.3 Output
 
 ```ts
-const Quote = z.object({
-  text: z.string(),
-  kind: z.literal("original"),   // "attributed" added later
-  author: z.literal("anuri"),
-  theme: z.string(),
-  date: z.string(),              // yyyy-mm-dd
-});
+const Quote = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("unattributed"), text, theme, date }),   // shown with no author
+  z.object({ kind: z.literal("attributed"), author: z.string(), source: z.string(), text, theme, date }),
+]);  // date: yyyy-mm-dd; source: e.g. "Peace Is Every Step (1991)"
 ```
+
+### 4.4 Quote library (hand-checked real quotes)
+
+- **`agents/data/quote-library.json`**: one entry per quote: `id`, exact `text`, `author`, `source` (book, speech or interview, with year), `sourceUrl` (or null for print), one `theme`, `checkedBy`, `checkedOn`. The anuri team adds entries only after checking the words against the original source. Claude never adds or edits entries.
+- **Scheduling** (`agents/graphs/quotes/library.ts`) is a fixed function of the date: each theme comes up once per rotation; on its turn it shows a library quote if one is due, otherwise Claude writes one. No library quote repeats within **90 days**. With few quotes per theme, most days are written by Claude; once a theme has ⌈90 / rotation length⌉ quotes, every one of its days is a library quote.
+- **Checks:** Vitest validates every entry (schema, known theme, unique ids, tone rules). A bad edit that slips through is logged and the library is skipped, so `/api/quote` keeps working.
+- **Display:** the Daily page shows `— author, source` for attributed quotes (Phase 6).
 
 ---
 
@@ -425,13 +430,13 @@ anuri-app/
 |---|---|---|
 | **0 — Setup & spike** ✅ (local) | `develop-JS` branch, `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, latency spike. Results (2026-11-17, local): basic web search 6.4 s / 5 citations; newer web search 9.1 s / 0 citations; Nominatim 0.4–1.0 s; LangChain → Claude 0.9 s; Overpass unusable (502s, 18 s+). | Done locally. Still to do on a deploy preview: LangSmith trace, and the free-plan function time limit (free check: a function that just waits). |
 | **1 — Tools** (1–2 days) ✅ 2026-11-17 (Atlanta metro data: 940 places) | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-areas.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
-| **2 — Quote Agent** (1 day) — code ✅ 2026-11-17, eval not run yet | Original path + tone review + fallback list; `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
+| **2 — Quote Agent** (1 day) — code ✅ 2026-11-17, library ✅ 2026-12-02, eval not passed yet | Original path + tone review + fallback list; hand-checked quote library (§4.4); `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
 | **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for Atlanta and 5 other US cities |
 | **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
 | **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for the launch area, rate limits, job locks/expiry, error format | Launch-area localities served from cache; cached p95 < 300 ms on a deploy preview |
 | **6 — Frontend** (2–3 days) | `api.ts`, geolocation + manual input, step loop with status line, new `ResourceCard` fields, loading/empty/error/US-only states, OSM credit, quote wiring, `agentsEnabled` flag | Resources and Daily pages run on live data in a deploy preview; static fallback when the flag is off |
 | **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, Claude Console spend limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
-| *Later* | **Attributed quotes** (Wikiquote + `verify_attr` + `quotes-attributed` precision eval ≥ 95%); international locations; streamed progress; user-saved resources; "report a closed place" link; personalized quote themes; more categories (e.g. "Care": OB-GYN, pelvic-floor PT) | — |
+| *Later* | **Automatically checked quotes** (Wikiquote + `verify_attr` + `quotes-attributed` precision eval ≥ 95%), beyond the hand-checked library; international locations; streamed progress; user-saved resources; "report a closed place" link; personalized quote themes; more categories (e.g. "Care": OB-GYN, pelvic-floor PT) | — |
 
 ---
 
@@ -442,7 +447,7 @@ Decided 2026-11-12:
 1. **OSM coverage:** ✅ OSM is good enough for launch. **Updated 2026-11-17:** OSM data is **pre-downloaded** (Geofabrik + osmium, weekly GitHub Actions job) instead of queried live through Overpass. First build (2,635 places) led to tuning the tag rules (no parks; social facilities only for support services; psychiatrists, psychologists and nutrition counselling added). In the launch area, a place is verified through OSM **or**, if it isn't there, through the website check (V1b), for all categories; elsewhere through the website check only. Keep `osm.ts` provider-independent.
 2. **Search provider:** ✅ **Claude's server-side `web_search` tool**, the **basic `web_search_20250305` variant with 1 search per request** (Phase 0: 6.4 s with citations vs 9.1 s and no citations for `web_search_20260209`). Nothing to host; paid per search. SearXNG and DuckDuckGo are dropped.
 3. **Geography at launch:** ✅ **US only.** 988 is the only crisis line; V6 uses US license types; non-US locations get a friendly "US only for now" message.
-4. **Quote mix:** ✅ **Original quotes only** at launch; attributed quotes move to *Later*.
+4. **Quote mix:** ✅ **Unattributed quotes plus a hand-checked library of real quotes** (updated 2026-12-02; was originals credited to anuri). Claude-written quotes carry no author and may draw on existing quotes. Real quotes are added by a person after checking the source; automatic checking stays in *Later*.
 5. **Hosting:** ✅ **Netlify free plan, everything on Netlify.** The backend is TypeScript (LangGraph.js) in Netlify Functions; uncached resource searches run as a sequence of short steps; the launch area is generated ahead of time by a scheduled function. Work happens on the `develop-JS` branch.
 6. **LLM provider:** ✅ **Claude** (decided 2026-11-17), replacing OpenAI. API key in `CLAUDE_API_KEY`.
 7. **Launch area:** ✅ **Atlanta metro**: Atlanta, Sandy Springs, Dunwoody, Roswell and Alpharetta (decided 2026-11-17). More suburbs or metros = more entries in `launch-areas.json`.

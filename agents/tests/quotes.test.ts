@@ -5,10 +5,10 @@ import { getDailyQuote, quoteKey } from '../daily-quote.ts'
 import fallbackQuotes from '../data/fallback-quotes.json'
 import { QUOTE_THEMES } from '../data/quote-themes.ts'
 import { addDays, isIsoDate, todayIn } from '../dates.ts'
-import { checkQuoteText, normalizeQuote } from '../graphs/quotes/checks.ts'
+import { checkQuoteText, MAX_QUOTE_WORDS, normalizeQuote } from '../graphs/quotes/checks.ts'
 import { generateQuote } from '../graphs/quotes/graph.ts'
 import type { QuoteModels } from '../graphs/quotes/models.ts'
-import { themeForDate } from '../graphs/quotes/nodes.ts'
+import { offlineQuote, themeForDate } from '../graphs/quotes/nodes.ts'
 import { Quote } from '../schemas.ts'
 
 const GOOD = 'Ten minutes of morning light is a small promise you can keep before the day asks anything of you.'
@@ -52,7 +52,7 @@ describe('tone checks', () => {
     expect(checkQuoteText('A morning walk helps you burn fat.')).toContain('diet claim ("burn fat")')
     expect(checkQuoteText('No excuses: rise and grind.').join()).toMatch(/hustle/)
     expect(checkQuoteText('You got this.').join()).toMatch(/cliché/)
-    expect(checkQuoteText('word '.repeat(26).trim()).join()).toMatch(/too long/)
+    expect(checkQuoteText('word '.repeat(MAX_QUOTE_WORDS + 1).trim()).join()).toMatch(/too long/)
     expect(checkQuoteText('Rest is a practice. — Maya Angelou')).toContain('includes an attribution')
     expect(checkQuoteText(GOOD, [GOOD])).toContain('repeats a recent quote')
     expect(checkQuoteText('Feel the light ✨')).toContain('emoji')
@@ -73,15 +73,15 @@ describe('tone checks', () => {
 describe('quote graph', () => {
   it('accepts a good first draft', async () => {
     const { models, calls } = fakeModels([`"${GOOD}"`])
-    const result = await generateQuote({ date: '2026-11-17' }, models)
+    const result = await generateQuote({ date: '2026-11-17' }, models, [])
     expect(result).toMatchObject({ source: 'generated', attempts: 1 })
-    expect(Quote.parse(result.quote)).toMatchObject({ text: GOOD, author: 'anuri', kind: 'original', date: '2026-11-17' })
+    expect(Quote.parse(result.quote)).toEqual({ text: GOOD, kind: 'unattributed', theme: themeForDate('2026-11-17'), date: '2026-11-17' })
     expect(calls.review).toBe(1)
   })
 
   it('rewrites once with the rejection reasons, without paying for a review of a rule failure', async () => {
     const { models, calls } = fakeModels(['Detox your mind with sunlight.', GOOD])
-    const result = await generateQuote({ date: '2026-11-17', recent: ['Yesterday’s quote.'] }, models)
+    const result = await generateQuote({ date: '2026-11-17', recent: ['Yesterday’s quote.'] }, models, [])
     expect(result).toMatchObject({ source: 'generated', attempts: 2 })
     expect(calls.review).toBe(1)
     expect(calls.draft[1].feedback.join()).toMatch(/detox/)
@@ -91,7 +91,7 @@ describe('quote graph', () => {
   it('falls back after two rejected drafts', async () => {
     const preachy = 'You should always choose the light.'
     const { models } = fakeModels([preachy, preachy], [preachy])
-    const result = await generateQuote({ date: '2026-11-17' }, models)
+    const result = await generateQuote({ date: '2026-11-17' }, models, [])
     expect(result.source).toBe('fallback')
     expect(result.quote.theme).toBe(themeForDate('2026-11-17'))
     expect(fallbackQuotes.map((q) => q.text)).toContain(result.quote.text)
@@ -99,7 +99,7 @@ describe('quote graph', () => {
 
   it('falls back when Claude is unavailable', async () => {
     const { models } = fakeModels([new Error('overloaded')])
-    expect((await generateQuote({ date: '2026-11-17' }, models)).source).toBe('fallback')
+    expect((await generateQuote({ date: '2026-11-17' }, models, [])).source).toBe('fallback')
   })
 
   it('never publishes a draft the review could not check', async () => {
@@ -107,12 +107,12 @@ describe('quote graph', () => {
     models.review = async () => {
       throw new Error('timeout')
     }
-    expect((await generateQuote({ date: '2026-11-17' }, models)).source).toBe('fallback')
+    expect((await generateQuote({ date: '2026-11-17' }, models, [])).source).toBe('fallback')
   })
 })
 
 describe('daily quote service', () => {
-  const quote = (date: string, text = GOOD): Quote => ({ text, kind: 'original', author: 'anuri', theme: themeForDate(date), date })
+  const quote = (date: string, text = GOOD): Quote => ({ text, kind: 'unattributed', theme: themeForDate(date), date })
 
   it('generates once, caches, and passes recent quotes', async () => {
     const store = memoryStore({ [quoteKey('2026-11-16')]: quote('2026-11-16', 'Yesterday.') })
@@ -138,7 +138,7 @@ describe('daily quote service', () => {
 describe('GET /api/quote', () => {
   const now = () => new Date('2026-11-17T15:00:00Z')
   const handlerWith = (store = memoryStore()) =>
-    createQuoteHandler(() => ({ store, generate: async ({ date }) => ({ quote: { text: GOOD, kind: 'original', author: 'anuri', theme: themeForDate(date), date }, source: 'generated', attempts: 1 }) }), now)
+    createQuoteHandler(() => ({ store, generate: async ({ date }) => ({ quote: { text: GOOD, kind: 'unattributed', theme: themeForDate(date), date }, source: 'generated', attempts: 1 }) }), now)
 
   it('returns today’s quote by default', async () => {
     const res = await handlerWith()(new Request('http://localhost/api/quote'))
@@ -154,10 +154,10 @@ describe('GET /api/quote', () => {
     expect((await handler(new Request('http://localhost/api/quote?date=nope'))).status).toBe(400)
   })
 
-  it('still answers with a fallback quote when the cache fails', async () => {
+  it('still answers with the day’s quote when the cache fails', async () => {
     const broken = { get: async () => { throw new Error('blobs down') }, setIfNew: async () => false }
     const res = await createQuoteHandler(() => ({ store: broken }), now)(new Request('http://localhost/api/quote'))
     expect(res.status).toBe(200)
-    expect(fallbackQuotes.map((q) => q.text)).toContain(((await res.json()) as Quote).text)
+    expect(await res.json()).toEqual(offlineQuote('2026-11-17'))
   })
 })

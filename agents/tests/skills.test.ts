@@ -25,6 +25,6 @@ describe('skills', () => {
     const guide = loadSkill('daily-quote').body
     expect(draftSystemPrompt(guide)).toContain(guide)
     expect(reviewSystemPrompt(guide)).toContain(guide)
-    expect(draftSystemPrompt(guide)).toMatch(/At most 25 words/)
+    expect(draftSystemPrompt(guide)).toMatch(/At most 40 words/)
   })
 })

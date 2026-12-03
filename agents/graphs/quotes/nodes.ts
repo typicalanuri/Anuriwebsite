@@ -3,6 +3,7 @@ import { QUOTE_THEMES } from '../../data/quote-themes.ts'
 import { dayNumber } from '../../dates.ts'
 import type { Quote } from '../../schemas.ts'
 import { checkQuoteText, normalizeQuote } from './checks.ts'
+import { libraryQuoteFor, quoteLibrary, toQuote, type QuoteLibrary } from './library.ts'
 import type { QuoteModels } from './models.ts'
 import type { QuoteStateType } from './state.ts'
 
@@ -19,16 +20,31 @@ export function themeForDate(date: string): string {
 /** A hand-written quote for the theme (or, failing that, one picked by date). */
 export function fallbackQuote(theme: string, date: string): Quote {
   const match = fallbackQuotes.find((q) => q.theme === theme) ?? fallbackQuotes[mod(dayNumber(date), fallbackQuotes.length)]
-  return { text: match.text, kind: 'original', author: 'anuri', theme, date }
+  return { text: match.text, kind: 'unattributed', theme, date }
+}
+
+/**
+ * The day's quote without calling Claude: the scheduled library quote, or a fallback.
+ * Used when the cache is down, so it matches what the graph would have shown on library days.
+ */
+export function offlineQuote(date: string, library: QuoteLibrary = quoteLibrary): Quote {
+  const theme = themeForDate(date)
+  const entry = libraryQuoteFor(date, theme, library)
+  return entry ? toQuote(entry, date) : fallbackQuote(theme, date)
 }
 
 type Update = Partial<QuoteStateType>
 
-export function makeQuoteNodes(models: QuoteModels) {
+export function makeQuoteNodes(models: QuoteModels, library: QuoteLibrary = quoteLibrary) {
   return {
-    pick_theme: (state: QuoteStateType): Update => ({ theme: themeForDate(state.date) }),
+    pick_theme: (state: QuoteStateType): Update => {
+      const theme = themeForDate(state.date)
+      return { theme, libraryQuote: libraryQuoteFor(state.date, theme, library) }
+    },
 
-    draft_original: async (state: QuoteStateType): Promise<Update> => {
+    use_library: (state: QuoteStateType): Update => ({ quote: toQuote(state.libraryQuote!, state.date), source: 'library' }),
+
+    draft_quote: async (state: QuoteStateType): Promise<Update> => {
       const attempts = state.attempts + 1
       try {
         const text = normalizeQuote(await models.draft({ theme: state.theme, recent: state.recent, feedback: state.feedback }))
@@ -55,7 +71,7 @@ export function makeQuoteNodes(models: QuoteModels) {
     },
 
     accept: (state: QuoteStateType): Update => ({
-      quote: { text: state.draft!, kind: 'original', author: 'anuri', theme: state.theme, date: state.date },
+      quote: { text: state.draft!, kind: 'unattributed', theme: state.theme, date: state.date },
       source: 'generated',
     }),
 
@@ -63,9 +79,11 @@ export function makeQuoteNodes(models: QuoteModels) {
   }
 }
 
+export const afterTheme = (state: QuoteStateType) => (state.libraryQuote ? 'use_library' : 'draft_quote')
+
 export const afterDraft = (state: QuoteStateType) => (state.draft === null ? 'use_fallback' : 'tone_review')
 
 export const afterReview = (state: QuoteStateType) => {
   if (state.passed) return 'accept'
-  return state.attempts < MAX_DRAFTS ? 'draft_original' : 'use_fallback'
+  return state.attempts < MAX_DRAFTS ? 'draft_quote' : 'use_fallback'
 }

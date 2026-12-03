@@ -2,7 +2,7 @@ import type { Config } from '@netlify/functions'
 import { blobsStore } from '../../agents/cache.ts'
 import { QUOTE_STORE, getDailyQuote, type DailyQuoteDeps } from '../../agents/daily-quote.ts'
 import { addDays, isIsoDate, todayIn } from '../../agents/dates.ts'
-import { fallbackQuote, themeForDate } from '../../agents/graphs/quotes/nodes.ts'
+import { offlineQuote } from '../../agents/graphs/quotes/nodes.ts'
 
 /**
  * GET /api/quote?date=yyyy-mm-dd → Quote.
@@ -20,9 +20,9 @@ export function createQuoteHandler(deps: () => DailyQuoteDeps, now = () => new D
       const { quote } = await getDailyQuote(date, deps())
       return Response.json(quote, { headers: { 'cache-control': 'public, max-age=300' } })
     } catch (error) {
-      // The cache itself failed: still answer with a hand-written quote, uncached.
+      // The cache itself failed: still answer, uncached, with the day's library quote or a hand-written one.
       console.error('[quote] request failed:', error instanceof Error ? error.message : error)
-      return Response.json(fallbackQuote(themeForDate(date), date), { headers: { 'cache-control': 'no-store' } })
+      return Response.json(offlineQuote(date), { headers: { 'cache-control': 'no-store' } })
     }
   }
 }

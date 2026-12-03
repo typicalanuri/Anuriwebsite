@@ -4,7 +4,7 @@
  */
 import blocklist from '../../data/quote-blocklist.json'
 
-export const MAX_QUOTE_WORDS = 25
+export const MAX_QUOTE_WORDS = 40
 
 /** Phrases that signal medical/diet claims, toxic positivity, or shame and hustle framing. */
 const BANNED_PATTERNS: { pattern: RegExp; reason: string }[] = [
