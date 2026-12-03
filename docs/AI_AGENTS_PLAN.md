@@ -275,7 +275,7 @@ START ─▶ pick_theme ─▶ draft_original ─▶ tone_review ─▶ END
 ```
 
 - **`pick_theme`**: fixed rotation by date over the day's activities. All users see the same daily quote, so it is generated once per day by the `daily-quote` scheduled function and cached. No web search is needed, so this fits easily in 30 s.
-- **`draft_original`**: stronger model, anuri's voice, few-shot examples from the design doc.
+- **`draft_original`**: stronger model. Vision, voice and examples come from **`agents/skills/daily-quote/SKILL.md`**, a plain-Markdown guide the anuri team edits; the code adds only fixed rules (≤ 25 words, original, no cure/detox/weight claims, no emoji or attribution). The reviewer reads the same guide, so quotes are written and judged against one vision.
 - **`tone_review`**: rubric based on the design doc. Rejects:
   - toxic positivity ("just think positive", "good vibes only")
   - medical or diet claims ("detox", "burn fat", "cure")
@@ -394,6 +394,9 @@ anuri-app/
 │   │   ├── geo.ts                distance, coordinate rounding, coverage check
 │   │   ├── osm.ts                Nominatim (throttled) + OSM data lookup
 │   │   └── url-check.ts
+│   ├── skills/
+│   │   ├── load-skill.ts         reads SKILL.md (frontmatter + Markdown; comments stripped)
+│   │   └── daily-quote/SKILL.md  the quote guide, edited by the anuri team
 │   ├── graphs/
 │   │   ├── resources/            state.ts · nodes.ts · verify.ts · graph.ts · prompts.ts
 │   │   └── quotes/               state.ts · nodes.ts · graph.ts · prompts.ts · checks.ts · models.ts

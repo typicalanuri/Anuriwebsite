@@ -6,7 +6,11 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import { agentsConfig } from '../../config.ts'
-import { DRAFT_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT, draftUserPrompt, reviewUserPrompt } from './prompts.ts'
+import { loadSkill } from '../../skills/load-skill.ts'
+import { draftSystemPrompt, draftUserPrompt, reviewSystemPrompt, reviewUserPrompt } from './prompts.ts'
+
+/** The team-editable guide every quote is written and judged against. */
+export const QUOTE_SKILL = 'daily-quote'
 
 export interface DraftInput {
   theme: string
@@ -52,7 +56,7 @@ export function claudeQuoteModels(options: ClaudeQuoteModelOptions = {}): QuoteM
         max_tokens: 4000,
         // Low effort keeps a cache miss well inside the 30 s function limit.
         output_config: { effort: 'low', format: zodOutputFormat(DraftOutput) },
-        system: DRAFT_SYSTEM_PROMPT,
+        system: draftSystemPrompt(loadSkill(QUOTE_SKILL).body),
         messages: [{ role: 'user', content: draftUserPrompt(input) }],
       })
       if (!response.parsed_output) throw new Error(`Quote draft had no output (stop reason: ${response.stop_reason})`)
@@ -64,7 +68,7 @@ export function claudeQuoteModels(options: ClaudeQuoteModelOptions = {}): QuoteM
         model: options.reviewModel ?? agentsConfig.modelFast,
         max_tokens: 4000,
         output_config: { effort: 'low', format: zodOutputFormat(ReviewOutput) },
-        system: REVIEW_SYSTEM_PROMPT,
+        system: reviewSystemPrompt(loadSkill(QUOTE_SKILL).body),
         messages: [{ role: 'user', content: reviewUserPrompt(input) }],
       })
       if (!response.parsed_output) throw new Error(`Tone review had no output (stop reason: ${response.stop_reason})`)

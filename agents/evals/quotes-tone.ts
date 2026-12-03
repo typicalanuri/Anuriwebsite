@@ -11,8 +11,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { agentsConfig } from '../config.ts'
 import { addDays, todayIn } from '../dates.ts'
 import { checkQuoteText, normalizeQuote } from '../graphs/quotes/checks.ts'
-import { claudeQuoteModels } from '../graphs/quotes/models.ts'
+import { QUOTE_SKILL, claudeQuoteModels } from '../graphs/quotes/models.ts'
 import { themeForDate } from '../graphs/quotes/nodes.ts'
+import { loadSkill } from '../skills/load-skill.ts'
 
 const TARGET = 0.9
 const CONCURRENCY = 5
@@ -79,7 +80,7 @@ await mkdir(outDir, { recursive: true })
 const report = [
   `# quotes-tone, ${new Date().toISOString()}`,
   '',
-  `Draft model: ${agentsConfig.modelQuote} · judge: ${agentsConfig.modelQuote}`,
+  `Draft model: ${agentsConfig.modelQuote} · judge: ${agentsConfig.modelQuote} · quote guide version: ${loadSkill(QUOTE_SKILL).version}`,
   `**Pass rate: ${(rate * 100).toFixed(0)}%** (${passed}/${rows.length}, target ${TARGET * 100}%)${errors ? ` · ${errors} errors` : ''}`,
   '',
   'Spot-check: mark any row where you disagree with the verdict.',
