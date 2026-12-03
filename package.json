@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "spike": "tsx --env-file-if-exists=.env.local agents/spike/run-local.ts",
-    "eval:quotes": "tsx --env-file-if-exists=.env.local agents/evals/quotes-tone.ts"
+    "eval:quotes": "tsx --env-file-if-exists=.env.local agents/evals/quotes-tone.ts",
+    "eval:resources": "tsx --env-file-if-exists=.env.local agents/evals/resources-golden.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",

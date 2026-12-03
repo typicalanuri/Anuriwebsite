@@ -39,3 +39,37 @@ export function localityByName(text: string, areas: LaunchArea[] = LAUNCH_AREAS)
   }
   return null
 }
+
+const GEOHASH_BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz'
+
+/**
+ * Geohash of a point. Precision 5 ≈ 5 km cells: everyone in a cell shares cached
+ * resource results (plan §5), which also keeps exact locations out of cache keys.
+ */
+export function geohash(point: LatLng, precision = 5): string {
+  const lat = [-90, 90]
+  const lng = [-180, 180]
+  let hash = ''
+  let bits = 0
+  let value = 0
+  let even = true
+  while (hash.length < precision) {
+    const range = even ? lng : lat
+    const coordinate = even ? point.lng : point.lat
+    const mid = (range[0] + range[1]) / 2
+    value <<= 1
+    if (coordinate >= mid) {
+      value |= 1
+      range[0] = mid
+    } else {
+      range[1] = mid
+    }
+    even = !even
+    if (++bits === 5) {
+      hash += GEOHASH_BASE32[value]
+      bits = 0
+      value = 0
+    }
+  }
+  return hash
+}

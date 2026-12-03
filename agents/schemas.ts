@@ -110,3 +110,81 @@ export const Quote = z.discriminatedUnion('kind', [
   }),
 ])
 export type Quote = z.infer<typeof Quote>
+
+// ── Resource Agent (plan §3) ─────────────────────────────────────────────────
+
+export const CATEGORIES = Category.options
+
+/** POST /api/resources body. Give a typed location or browser coordinates. */
+export const ResourceRequest = z
+  .object({
+    location: z.string().trim().min(2).max(100).optional(),
+    lat: z.number().min(-90).max(90).optional(),
+    lng: z.number().min(-180).max(180).optional(),
+    categories: z.array(Category).min(1).default([...CATEGORIES]),
+    radiusMiles: z.number().min(1).max(25).default(10),
+    limitPerCategory: z.number().int().min(1).max(8).default(5),
+  })
+  .refine((r) => r.location !== undefined || (r.lat !== undefined && r.lng !== undefined), {
+    message: 'Give a location, or both lat and lng',
+  })
+export type ResourceRequest = z.infer<typeof ResourceRequest>
+
+/** How a resource passed the checks in plan §3.4. Returned to the client for the "Verified" label. */
+export const Verification = z.object({
+  /** V1: found in the pre-downloaded OSM data (a), or on its own website (b). */
+  via: z.enum(['osm', 'website']),
+  osmRef: z.string().nullable(),
+  /** V1a: name similarity to the OSM entry. */
+  nameSimilarity: z.number().nullable(),
+  /** V3: the website answered. Null when the place lists no website. */
+  websiteOk: z.boolean().nullable(),
+  /** V1b: the place's name appears on its own site. */
+  nameOnSite: z.boolean().nullable(),
+  /** V5: where the address and phone came from. Never from the LLM. */
+  addressFrom: z.enum(['osm', 'website']).nullable(),
+  phoneFrom: z.enum(['osm', 'website']).nullable(),
+  checkedAt: z.string(),
+})
+export type Verification = z.infer<typeof Verification>
+
+export const Resource = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: Category,
+  address: z.string().nullable(),
+  lat: z.number(),
+  lng: z.number(),
+  /** Calculated, never written by the LLM. */
+  distanceMiles: z.number(),
+  website: z.string().nullable(),
+  phone: z.string().nullable(),
+  /** Short line in the brand voice, e.g. "Free Sunday sits". */
+  note: z.string().max(60),
+  /** Only tags whose wording appears on the place's own website (V4). */
+  tags: z.array(z.string()),
+  /** Pages that back the resource: its website, and search results that named it. */
+  sources: z.array(z.string()),
+  osmRef: z.string().nullable(),
+  verifiedVia: z.enum(['osm', 'website']),
+  verification: Verification,
+  verifiedAt: z.string(),
+})
+export type Resource = z.infer<typeof Resource>
+
+/** Why a candidate wasn't shown. Kept for evals and debugging, never shown to users. */
+export interface Rejection {
+  name: string
+  kind: Category
+  reason: string
+}
+
+/** Result of a finished resource job, and the cached value. */
+export const ResourceResults = z.object({
+  location: z.string(),
+  resources: z.array(Resource),
+  generatedAt: z.string(),
+  /** Map data credit (ODbL), present when any result came from OSM. */
+  attribution: z.string().nullable(),
+})
+export type ResourceResults = z.infer<typeof ResourceResults>

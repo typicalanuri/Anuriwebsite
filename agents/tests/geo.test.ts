@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { classifyTags, osmiumFilterExpressions } from '../data/osm-tags.ts'
-import { distanceMiles, launchAreaCovering, localityByName, roundForPrivacy } from '../tools/geo.ts'
+import { distanceMiles, geohash, launchAreaCovering, localityByName, roundForPrivacy } from '../tools/geo.ts'
 import { ATLANTA } from './fixtures.ts'
 
 describe('geo', () => {
+  it('computes geohashes (reference example from the geohash spec)', () => {
+    expect(geohash({ lat: 57.64911, lng: 10.40744 }, 11)).toBe('u4pruydqqvj')
+    expect(geohash(ATLANTA)).toBe('djgzz')
+  })
+
   it('measures distance in miles', () => {
     // Atlanta → Decatur is about 6 miles.
     expect(distanceMiles(ATLANTA, { lat: 33.7748, lng: -84.2963 })).toBeCloseTo(5.6, 0)

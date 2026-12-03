@@ -114,6 +114,16 @@ export function createNominatim(overrides: Partial<NominatimOptions> = {}) {
       return result ? toResolved(result) : null
     },
 
+    /**
+     * A business's street address → its coordinates, for V1b. Not rounded (it isn't the user's
+     * location). Null when nothing matched or the match is outside the US.
+     */
+    async geocodeAddress(address: string): Promise<(LatLng & { label: string }) | null> {
+      const result = await request('/search', { q: address, limit: '1', countrycodes: 'us' })
+      if (!result || result.address?.country_code !== 'us') return null
+      return { lat: Number(result.lat), lng: Number(result.lon), label: result.display_name }
+    },
+
     /** Browser coordinates → a US place (coordinates are rounded first). Throws NotInUsError. */
     async reverse(point: LatLng): Promise<ResolvedPlace | null> {
       const rounded = roundForPrivacy(point)
@@ -122,6 +132,8 @@ export function createNominatim(overrides: Partial<NominatimOptions> = {}) {
     },
   }
 }
+
+export type Nominatim = ReturnType<typeof createNominatim>
 
 export const nominatim = createNominatim()
 

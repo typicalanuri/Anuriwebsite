@@ -13,10 +13,24 @@ export interface PageText {
   title: string | null
   /** Main article text, whitespace-collapsed and capped at `maxChars`. */
   text: string
+  /**
+   * All of the page's text (header, sidebars, footer too), capped at `maxChars`.
+   * Addresses often sit outside the main article, where Readability drops them.
+   */
+  allText: string
   /** From article metadata, when the page publishes one (used for V2/V7 recency). */
   publishedTime: string | null
   truncated: boolean
+  /** Outbound http(s) links (absolute), so place websites come from the page, never from the LLM. */
+  links: PageLink[]
 }
+
+export interface PageLink {
+  text: string
+  href: string
+}
+
+const MAX_LINKS = 150
 
 const MAX_HTML_BYTES = 2_000_000
 
@@ -76,6 +90,7 @@ export async function fetchPageText(
     document.querySelector('meta[property="article:published_time"]')?.getAttribute('content') ??
     document.querySelector('time[datetime]')?.getAttribute('datetime') ??
     null
+  const links = pageLinks(document, res.url || url.toString())
   // Footers often hold the street address that V1b needs, and Readability may drop them.
   const footer = spacedText(document.querySelector('footer'))
 
@@ -89,7 +104,29 @@ export async function fetchPageText(
     finalUrl: res.url || url.toString(),
     title: article?.title?.trim() || document.querySelector('title')?.textContent?.trim() || null,
     text: full.slice(0, maxChars),
+    allText: fallbackBody.slice(0, maxChars),
     publishedTime: article?.publishedTime ?? publishedTime,
     truncated: full.length > maxChars,
+    links,
   }
+}
+
+/** Links to other pages with readable text, made absolute, de-duplicated by URL. */
+function pageLinks(document: { querySelectorAll(selector: string): ArrayLike<{ getAttribute(name: string): string | null; textContent: string | null }> }, base: string): PageLink[] {
+  const seen = new Set<string>()
+  const links: PageLink[] = []
+  for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+    let href: string
+    try {
+      href = new URL(anchor.getAttribute('href') ?? '', base).toString()
+    } catch {
+      continue
+    }
+    const text = collapse(anchor.textContent ?? '')
+    if (!/^https?:/.test(href) || !text || seen.has(href)) continue
+    seen.add(href)
+    links.push({ text: text.slice(0, 80), href })
+    if (links.length >= MAX_LINKS) break
+  }
+  return links
 }

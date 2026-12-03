@@ -2,7 +2,7 @@
 
 **Goal:** Use LangGraph (built on LangChain) and Claude (Anthropic API) to run agents that (1) write wellness quotes and (2) find wellness resources near a given location that are real and can be checked.
 
-**Status:** Plan, revised 2026-11-12 for Netlify hosting (see §11). Nothing has been built yet. Work happens on the `develop-JS` branch of `anuri-app`.
+**Status:** Revised 2026-11-12 for Netlify hosting (see §11). Phases 0–3 are built (see §10); this plan is updated as decisions change. Work happens on the `develop-JS` branch of `anuri-app`.
 **Hosting principle:** Everything runs on **Netlify's free plan**: the React site, the agent functions, scheduled jobs and the cache. There is no separate server.
 **Cost principle:** The only paid dependencies are the **Claude API** (model tokens and the server-side `web_search` tool) and the **LangChain ecosystem** (LangSmith has a free tier). Everything else is open source or on a free tier. See §2.1.
 **Related:** [DESIGN_DOCUMENT.md](../../DESIGN_DOCUMENT.md) (brand, tone, page specs) · [anuri-app/](../) (React + Vite frontend, and from now on the agent functions too)
@@ -68,7 +68,7 @@ Results for the **launch area** (§3.6) are generated ahead of time by the `prew
 |---|---|---|---|
 | Language | **TypeScript** | Free | Netlify Functions support JS/TS and Go, not Python. TypeScript also matches the frontend. |
 | Orchestration | **LangGraph.js (`@langchain/langgraph`)** | Free (MIT) | Loops (refine searches), parallel branches (`Send` per category), typed state, and **checkpointers + `interruptAfter`**, which make the step-by-step runner possible. |
-| Checkpoint store | Small custom `BlobsCheckpointSaver` (extends `BaseCheckpointSaver`) on **Netlify Blobs** | Free | Saves graph state between step calls, keyed by `job_id`. |
+| Checkpoint store | `JobCheckpointSaver` (`agents/checkpoint.ts`): LangGraph's `MemorySaver` plus a JSON export/import of the latest checkpoint, stored in the job record on **Netlify Blobs** | Free | Saves graph state between step calls, keyed by `job_id`. Built this way (2026-12-02) instead of a full custom `BaseCheckpointSaver`: the runner only ever resumes from the latest checkpoint, so one JSON snapshot per job is enough. |
 | LLM | **Claude via `@langchain/anthropic` (`ChatAnthropic`)**, which wraps the official `@anthropic-ai/sdk` | Paid (allowed) | Tool calling and `withStructuredOutput` (zod schemas). Claude Sonnet 5.5 (`claude-sonnet-5-5`) for search, extraction and notes; Claude Opus 5.5 (`claude-opus-5-5`) for quote drafts. Both set via env vars. Thinking is adaptive and controlled with `effort` (`low` for steps that must be fast). Requests opt into server-side refusal fallbacks. |
 | Web search | **Claude's server-side web search tool** (`web_search_20260209`, via `@anthropic-ai/sdk`) | Paid per search + tokens | Runs on Anthropic's servers inside one Messages request, so nothing extra to host. Returns `web_search_tool_result` blocks plus text with `web_search_result_location` citations (URL, title, cited text), which become `SearchHit`s. `max_uses` caps searches per request. Phase 0 also times the basic `web_search_20250305` variant in case it fits the step budget better. |
 | Page content | **`fetch` + `@mozilla/readability` + `linkedom`** | Free (Apache-2.0 / ISC) | The V4 claim check needs the source page's own text, not the search tool's summary. |
@@ -133,6 +133,13 @@ const Resource = z.object({
 ### 3.2 Graph
 
 Every node runs as **one step call** (§2) and must finish within ~8 s.
+
+**As built in Phase 3 (2026-12-02),** v1 is linear: `plan_search → search ⟲ (one category per step) → fetch_sources → extract ⟲ (one category per step) → verify ⟲ (batches of ≤ 8 candidates, ≤ 3 needing a geocode) → rank_and_write`. Differences from the diagram below:
+- The location is resolved in `POST /api/resources`, **before** the job starts, so the cache can be checked first; the graph starts with the resolved place.
+- Search queries are fixed per category (`prompts.ts`), not written by an LLM: one query per category fits the step budget, and a planning call added cost without better results.
+- In launch areas, `plan_search` also seeds candidates from the OSM data (places with a website first).
+- Websites for search candidates must appear in the retrieved material (search hits, page links or text); anything the model writes that isn't there is dropped. A domain given for several places (a directory or article) is dropped too.
+- Notes are written only from a place's name, category, OSM tags and verified tags, never from page text.
 
 ```
           ┌──────────────────┐
@@ -227,7 +234,7 @@ In launch areas, the OSM data also seeds the candidate list directly (OSM places
 | V1b | **The place exists (website)** — fallback in launch areas, only path elsewhere | No OSM match, but: the official website is reachable (V3), the fetched page contains the place name and a street address **verbatim**, and Nominatim geocodes that address to a point ≤ `radiusMiles` away | Hard (one of V1a / V1b) |
 | V2 | **Not marked closed** | No OSM lifecycle prefix (`disused:*`, `abandoned:*`, `was:*`), `opening_hours` not `closed`; **and** either the website works (V3) or a source page dated in the last 12 months mentions the place | Hard |
 | V3 | **Website works** | `fetch` HEAD/GET, following redirects, returns 2xx/3xx within 5 s. Domain matches the OSM `website` / `contact:website` tag, if OSM has one | Hard if a website is listed |
-| V4 | **Claims are backed by sources** | Every tag/claim must appear in page text fetched by us (not the search tool's summary). Substring/fuzzy match first, then an LLM entailment check as a fallback | Hard: an unsupported tag is **removed**; the resource is kept |
+| V4 | **Claims are backed by sources** | Every tag/claim must appear in page text fetched by us (not the search tool's summary). **As built:** tags are *found* by wording patterns on the place's own website (`agents/data/resource-tags.ts`), each limited to the categories it fits, so the LLM never proposes a tag. An LLM entailment check is not needed for v1 | Hard: an unsupported tag is **removed**; the resource is kept |
 | V5 | **No hallucinated contact details** | Address and phone come from OSM tags, from Nominatim, or from text found verbatim on the official website. Never from LLM output | Hard (enforced by the schema) |
 | V6 | **Credential check for Mind/clinical resources** | Sources show a **US** license type (LCSW, LPC, LMFT, PsyD, PhD, etc.) or a directory listing (Psychology Today, state licensing board). Without it, label it "community", not "clinical" | Soft: decides the label |
 | V7 | **Recently confirmed** | OSM `check_date` / `survey:date` within 2 years, or a source page dated in the last 12 months | Soft: affects ranking |
@@ -326,7 +333,8 @@ POST /api/resources/jobs/{jobId}/step
 GET  /api/healthz
 ```
 
-- **Cache key:** `resources:{geohash5}:{sorted categories}:{yyyy-mm-dd}`. Geohash precision 5 ≈ 5 km cells. Everyone in the same area shares results, which improves privacy and keeps traffic to Nominatim low.
+- **Cache key:** `resources:{geohash5}:{sorted categories}:{radius}mi:{limit}`, reused for **7 days** (built 2026-12-02; was a per-day key, which would re-run every area daily). Geohash precision 5 ≈ 5 km cells. Everyone in the same area shares results, which improves privacy and keeps traffic to Nominatim low.
+- **Errors from `POST /api/resources`:** 400 `invalid_request`, 422 `not_us` / `not_found`, 503 `geocoding_unavailable`; each with a `message` in the brand voice.
 - **Job safety:** a job only advances when stepped; abandoned jobs expire after 1 hour. Only one step per job runs at a time (lock key in Blobs). If another user starts a job for the same cache key, they join the existing job.
 - **Rate limits:** per IP (e.g. 10 new jobs/hour, generous on steps). LangGraph `recursionLimit` and a maximum of 2 refine loops cap cost per job.
 - **CORS:** not needed; the site and functions share one origin.
@@ -392,7 +400,7 @@ anuri-app/
 │   ├── schemas.ts                zod Request/Resource/Quote models
 │   ├── cache.ts                  Netlify Blobs helpers
 │   ├── jobs.ts                   step runner, locks, expiry
-│   ├── checkpoint.ts             BlobsCheckpointSaver
+│   ├── checkpoint.ts             JobCheckpointSaver (latest checkpoint as JSON)
 │   ├── tools/
 │   │   ├── search.ts             Claude web_search → SearchHit[]
 │   │   ├── fetch-page.ts         fetch + Readability
@@ -430,9 +438,9 @@ anuri-app/
 |---|---|---|
 | **0 — Setup & spike** ✅ (local) | `develop-JS` branch, `netlify.toml`, `agents/` tsconfig, dependencies, `/api/healthz`, latency spike. Results (2026-11-17, local): basic web search 6.4 s / 5 citations; newer web search 9.1 s / 0 citations; Nominatim 0.4–1.0 s; LangChain → Claude 0.9 s; Overpass unusable (502s, 18 s+). | Done locally. Still to do on a deploy preview: LangSmith trace, and the free-plan function time limit (free check: a function that just waits). |
 | **1 — Tools** (1–2 days) ✅ 2026-11-17 (Atlanta metro data: 940 places) | `osm-data` workflow + `build-osm-places.ts`; `geo.ts`, `osm.ts`, `search.ts`, `fetch-page.ts`, `url-check.ts` with Vitest tests; `osm-tags.ts`; `launch-areas.json` | `atlanta-ga.json` built by the workflow; each tool returns typed results for "Atlanta, GA"; Nominatim throttle tested |
-| **2 — Quote Agent** (1 day) — code ✅ 2026-11-17, library ✅ 2026-12-02, eval not passed yet | Original path + tone review + fallback list; hand-checked quote library (§4.4); `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
-| **3 — Step runner + Resource Agent v1** (3–4 days) | `BlobsCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: resolve → plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for Atlanta and 5 other US cities |
-| **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review | Full golden set meets §7 targets |
+| **2 — Quote Agent** ✅ 2026-12-02 (`quotes-tone` 90%, 10 quotes) | Original path + tone review + fallback list; hand-checked quote library (§4.4); `daily-quote` scheduled function; `/api/quote` | `quotes-tone` ≥ 90%; quote cached per day |
+| **3 — Step runner + Resource Agent v1** ✅ 2026-12-02 (`resources-golden`: 33/33 pass V1–V3, 0 unknown contacts, slowest step 7.6 s, ~$0.19 per uncached job, 38–48 s per job, locally) | `JobCheckpointSaver`, `jobs.ts`, start/step endpoints; linear graph: plan → search → fetch → extract → verify (V1–V5) → rank | A full job completes through step calls with no step over the limit; `resources-golden` ≥ 95% V1–V3 for Atlanta and 5 other US cities. **Open for Phase 4:** outside the launch area only 3–5 places per city pass (Atlanta: 15), mostly because search results give no website for the place or its site shows no street address; step times are still to be confirmed on a deploy preview. |
+| **4 — Resource Agent v2** (2 days) | Parallel `Send()` per category, refine loop, V6/V7, 988 pinning, safety review; more results outside launch areas (e.g. a follow-up search for a place's own website when search results don't give one) | Full golden set meets §7 targets |
 | **5 — Prewarm & hardening** (1–2 days) | `prewarm` scheduled function for the launch area, rate limits, job locks/expiry, error format | Launch-area localities served from cache; cached p95 < 300 ms on a deploy preview |
 | **6 — Frontend** (2–3 days) | `api.ts`, geolocation + manual input, step loop with status line, new `ResourceCard` fields, loading/empty/error/US-only states, OSM credit, quote wiring, `agentsEnabled` flag | Resources and Daily pages run on live data in a deploy preview; static fallback when the flag is off |
 | **7 — Launch prep** | Privacy policy update, disclaimers, eval CI gate, Claude Console spend limit, merge `develop-JS` → `main` | Turned on together with v2 (`VITE_WAITLIST_MODE=false`) |
