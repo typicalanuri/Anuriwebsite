@@ -10,7 +10,7 @@ interface SignupModalProps {
 
 export default function SignupModal({ isOpen, onClose }: SignupModalProps) {
   const [email, setEmail] = useState('')
-  const [status, setStatus] = useState<'idle' | 'sending' | 'done'>('idle')
+  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'error'>('idle')
 
   useEffect(() => {
     if (!isOpen) return
@@ -34,12 +34,13 @@ export default function SignupModal({ isOpen, onClose }: SignupModalProps) {
 
   if (!isOpen) return null
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (!email.trim() || status === 'sending') return
+    const botField = String(new FormData(e.currentTarget).get('bot-field') ?? '')
     setStatus('sending')
-    const { ok } = await subscribeToWaitlist(email.trim())
-    setStatus(ok ? 'done' : 'idle')
+    const { ok } = await subscribeToWaitlist(email.trim(), botField)
+    setStatus(ok ? 'done' : 'error')
   }
 
   return (
@@ -91,8 +92,12 @@ export default function SignupModal({ isOpen, onClose }: SignupModalProps) {
               up.
             </p>
             <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+              {/* Honeypot: hidden from people, filled in by spam bots. */}
+              <input type="text" name="bot-field" className="hidden" tabIndex={-1} autoComplete="off" aria-hidden="true" />
               <input
                 type="email"
+                name="email"
+                aria-label="Email address"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -103,6 +108,11 @@ export default function SignupModal({ isOpen, onClose }: SignupModalProps) {
               <Button type="submit" className="w-full" disabled={status === 'sending'}>
                 {status === 'sending' ? 'Sending…' : 'Notify me'}
               </Button>
+              {status === 'error' && (
+                <p role="alert" className="font-body text-[12px] text-dark-brown">
+                  That didn&apos;t go through. Please try again in a moment.
+                </p>
+              )}
             </form>
           </div>
         )}

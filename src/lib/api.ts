@@ -1,19 +1,27 @@
 /**
  * Backend integration points.
  *
- * v1 ships without a backend: subscribeToWaitlist resolves locally so the
- * signup flow is fully wired on the frontend. To go live, replace the body
- * with a real call — e.g.:
- *
- *   - Supabase:   supabase.from('waitlist').insert({ email })
- *   - Mailchimp / ConvertKit / Resend: POST to their list-subscribe endpoint
- *   - Own API:    fetch(`${import.meta.env.VITE_API_URL}/waitlist`, { method: 'POST', ... })
- *
- * The calling code (SignupModal) only depends on this signature, so swapping
- * the implementation requires no UI changes.
+ * Waitlist signups go to Netlify Forms. Netlify registers forms by scanning the
+ * built HTML, so index.html holds a hidden copy of this form. Its name and field
+ * names must match the ones sent here.
  */
-export async function subscribeToWaitlist(email: string): Promise<{ ok: boolean }> {
-  console.info('[anuri] waitlist signup:', email)
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  return { ok: true }
+const WAITLIST_FORM = 'waitlist'
+
+/** `botField` is the honeypot: people leave it empty, and Netlify discards entries that fill it. */
+export async function subscribeToWaitlist(email: string, botField = ''): Promise<{ ok: boolean }> {
+  if (import.meta.env.DEV) {
+    // Netlify Forms only exists on a deployed site, so local signups are simulated.
+    console.info('[anuri] local dev: waitlist signup simulated, not saved')
+    return { ok: true }
+  }
+  try {
+    const res = await fetch('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ 'form-name': WAITLIST_FORM, email, 'bot-field': botField }).toString(),
+    })
+    return { ok: res.ok }
+  } catch {
+    return { ok: false }
+  }
 }
